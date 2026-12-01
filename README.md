@@ -9,12 +9,15 @@ permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 
 ## Candidata atual
 
-**5.9.19.1** (pré-release): Mesa `27.0.0-devel`, commit
-`8e0f6be8759fa657e80f6cade416970097df1c81` (main de 18/11/2026), headers Vulkan `1.4.368`.
-Traz o upstream de 14 a 18/11, com correções de alias no ir3 e LRZ desligado em depth importado, e o
-patch `0010`: a captura de estatísticas e código dos shaders passa a funcionar com o cache do app
-quente. Hardware desta Mesa, CTS e VVL: not-run. A Latest continua sendo a 5.8.17.1. Veja as
-[notas](docs/releases/mesa-27.0.0-devel-v5.9.19.1.md).
+**5.9.20.1** (em preparação): Mesa `27.0.0-devel`, commit
+`a667be68f11224477d19aebaabc96ea2bc9e2fcf` (01/12/2026), headers Vulkan `1.4.368`.
+Atualiza descritores, esperas KGSL, queries e hazards de visibility streams.
+Retira o patch de program state já upstream e adota os perfis Mesa A812/A825,
+conservando somente aliases KGSL. Hardware, CTS e VVL desta candidata: not-run.
+A Latest confirmada continua sendo **5.9.19.1**, promovida em 18/11 por exceção
+do dono após smoke test A740/Gtavport. Veja as
+[notas da candidata](docs/releases/mesa-27.0.0-devel-v5.9.20.1.md) e as
+[notas da Latest](docs/releases/mesa-27.0.0-devel-v5.9.19.1.md).
 
 Os defaults de GCM, suballocadores e regras BOTW/TOTK voltam ao upstream.
 As extensões Amaral de profundidade não são expostas sem qualificação do caminho
@@ -27,7 +30,7 @@ Essa retirada também pode afetar workloads: compare com a Latest anterior.
 - **OneUI:** mesmo código, acrescentando somente o ajuste UBWC das duas entradas
   FD740/KGSL, quando o firmware Samsung precisar. Não altera X1-85 ou GPUId(740).
 - A740/A750/A830 e demais GPUs seguem o suporte real do snapshot Mesa.
-- A810 KGSL, A812 e A825 têm complementos externos isolados por chip ID.
+- A810, A812 e A825 usam os perfis upstream com aliases KGSL isolados por chip ID.
   A825/A812 permanecem experimentais; inclusão no pacote não significa qualificação.
 - A840 de dois e três slices usa perfis upstream independentes.
 
