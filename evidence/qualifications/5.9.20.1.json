@@ -1,0 +1,46 @@
+{
+  "version": "5.9.20.1",
+  "mesa_commit": "a667be68f11224477d19aebaabc96ea2bc9e2fcf",
+  "patchset_sha256": "557f7ecc9cac0305d7e814497d231bfb8a4e7274c6faf297b43bb64455a92c0c",
+  "artifacts": {
+    "standard": {
+      "zip_sha256": "f1f8d0766599d3d4cf93757aeb367734b007dee300e4e4ed03488fa7b8e9ed7f",
+      "elf_sha256": "890cf4f7c2da3754e742248da7ac6627727e9dd8103a839951bc91535eae961e"
+    },
+    "oneui": {
+      "zip_sha256": "af27ebddcedf746f27f428c25a627a516f7c6eebb5e072d9c0d875d9822081b8",
+      "elf_sha256": "1339bb5d8686bd70197ce78f12c49fc30fc1ff28c0f61ddc0001aba0f48f9faf"
+    }
+  },
+  "ci": {
+    "status": "pass",
+    "evidence": [
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/actions/runs/46712803574"
+    ]
+  },
+  "reproducibility": {
+    "status": "pass",
+    "evidence": [
+      "docs/audits/2026-12-01-mesa-refresh.md"
+    ]
+  },
+  "cts": {
+    "status": "not-run"
+  },
+  "vvl": {
+    "status": "not-run"
+  },
+  "regressions": {
+    "status": "not-run"
+  },
+  "hardware": {
+    "status": "not-run",
+    "families": []
+  },
+  "ab": {
+    "status": "not-run"
+  },
+  "reviewer": "ChatGPT/Codex (source integration and local artifact review)",
+  "reviewed_at": "2026-12-01",
+  "note": "Pending qualification; this record does not authorize promotion. Local artifacts were built from source commit 6ffcc5c7f1c66789dbe473347fe50162a54d72d1. A GitHub Actions rebuild must be re-hashed before qualifying those different outputs."
+}

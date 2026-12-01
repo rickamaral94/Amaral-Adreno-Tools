@@ -94,20 +94,18 @@ def main():
 
     a8xx_patch = read_text("patches/0002-a8xx-experimental-device-support.patch")
     assert 'GPUId(chip_id=0x44010000, name="Adreno (TM) 810")' in a8xx_patch
-    assert 'GPUId(chip_id=0xffff44010200, name="Adreno (TM) 812")' in a8xx_patch
     assert 'GPUId(chip_id=0x44010200, name="Adreno (TM) 812")' in a8xx_patch
-    assert ".gpu_id = 812" in a8xx_patch
-    assert ".chip_id = 0x44010200" in a8xx_patch
     assert 'GPUId(chip_id=0x44030000, name="Adreno (TM) 825")' in a8xx_patch
-    assert "gmem_ccu_color_cache_fraction = CCUColorCacheFraction.HALF.value" in a8xx_patch
-    assert "gmem_per_ccu_color_cache_size = 128 * 1024" in a8xx_patch
-    assert "gmem_ccu_depth_cache_fraction = CCUColorCacheFraction.HALF.value" in a8xx_patch
-    assert "gmem_per_ccu_depth_cache_size = 128 * 1024" in a8xx_patch
-    assert "tile_align_w = 64" in a8xx_patch
+    # Upstream owns A812/A825 topology and drm-shim discovery. This patch
+    # may add only the three exact KGSL aliases to existing Mesa profiles.
+    additions = [line for line in a8xx_patch.splitlines()
+                 if line.startswith("+") and not line.startswith("+++")]
+    assert len(additions) == 3
+    assert all("GPUId(chip_id=" in line and "# KGSL" in line for line in additions)
+    assert "drm-shim/" not in a8xx_patch
     assert "shading_rate_matches_vk = True" not in a8xx_patch
     assert "tu_pipeline.cc" not in a8xx_patch
     assert "is_target_gpu" not in a8xx_patch
-    assert "cs_shared_mem_size = 64 * 1024" in a8xx_patch
     device_profile_patch = a8xx_patch.split(
         "diff --git a/src/freedreno/drm-shim/freedreno_noop.c", 1
     )[0]
@@ -190,6 +188,10 @@ def main():
     build_script = read_text("scripts/build_universal.sh")
     assert 'apply_patches.py" "${mesa_src}"' in build_script
     manifest = patch_manifest
+    assert "patches/0009-tu-program-state-pointer.patch" not in manifest["standard"]
+    program_state = next(item for item in evidence["candidates"]
+                         if item["id"] == "tu-program-state-pointer")
+    assert program_state["status"] == "upstream" and not program_state.get("patch")
     assert "patches/0008-remove-mgs4-vendor-spoof.patch" in manifest["standard"]
     assert not set(manifest["standard"] + manifest["oneui_extra"]) & set(manifest["research_only"])
     assert manifest["oneui_extra"] == ["patches/0003-oneui-ubwc.patch"]

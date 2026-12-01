@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "amaral_revision": "5.9.19.1",
+  "amaral_revision": "5.9.20.1",
   "mesa": {
     "repository": "https://gitlab.freedesktop.org/mesa/mesa.git",
     "branch": "main",
-    "commit": "8e0f6be8759fa657e80f6cade416970097df1c81",
+    "commit": "a667be68f11224477d19aebaabc96ea2bc9e2fcf",
     "version": "27.0.0-devel",
-    "commit_date_utc": "2026-11-18T13:47:34+00:00",
-    "checked_at_utc": "2026-11-18T14:08:52Z"
+    "commit_date_utc": "2026-12-01T17:21:14Z",
+    "checked_at_utc": "2026-12-01T18:13:32Z"
   },
   "build": {
     "ndk": "r29",
