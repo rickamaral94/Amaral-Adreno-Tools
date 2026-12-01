@@ -45,7 +45,7 @@ Headers continuam em `1.4.368`.
 
 - Aplicação da série e política Mesa: Standard e OneUI verificadas localmente.
 - Topologias A840 independentes e auditoria estrutural Vulkan Roadmap: passaram.
-- Checks do projeto e testes de host: passaram; o relatório de build registra a compilação e reprodutibilidade separadamente.
+- Checks do projeto e testes de host: passaram; a dupla build local e a reprodução byte a byte passaram nas duas variantes. Veja o [relatório com hashes e limites](../audits/2026-12-01-mesa-refresh.md).
 - Hardware desta candidata, CTS, VVL e A/B térmico: **not-run**. O teste do dono da 5.9.19.1 não é evidência para estes binários.
 - Prioridades no Odin 2 Portal/A740: BOTW/TOTK, Eden e Gtavport; observar crashes, device lost, artefatos, tempos de quadro e uso de memória contra a 5.9.19.1. Repetir cache quente na captura de IR.
 - A825: confirmar identificação, inicialização e cenas GMEM/SYSMEM com o novo perfil upstream. A840: repetir MUA3/Eden.
