@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brian Degenhardt <bmd@bmdhacks.com>
+Date: Sun, 13 Dec 2026 12:58:49 -0800
+Subject: [PATCH 12/15] tu: read MemAvailable for the heap budget at most every
+ 100 ms
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+VkPhysicalDeviceMemoryBudgetPropertiesEXT read /proc/meminfo on every
+query. VMA queries it on every vmaSetCurrentFrameIndex, which ARMSX2
+calls for each command buffer, so each submit paid an open, read and
+close of /proc/meminfo: 88 us on the Adreno 722 (Retroid Pocket Duo)
+and 64 us on the Adreno 613 (RG 55G1) per call. Keep the last value
+for 100 ms.
+
+Origem: https://github.com/bmdhacks/armsx2-turnip (tag axfl3-011), commit 8c968a191589
+Amaral: conflito em tu_device.h resolvido à mão; a base 8e0f6be ainda não tem o campo memory_budget do upstream de 03/12, então entram só mem_available e mem_available_at.
+---
+ src/freedreno/vulkan/tu_device.cc | 36 ++++++++++++++++++++++++++++---
+ src/freedreno/vulkan/tu_device.h  |  3 +++
+ 2 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 76910e440a2..0eacdcfb064 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -20,6 +20,7 @@
+ #include "util/driconf.h"
+ #include "util/hex.h"
+ #include "util/os_misc.h"
++#include "util/os_time.h"
+ #include "util/u_atomic.h"
+ #include "util/u_debug.h"
+ #include "util/u_process.h"
+@@ -2148,6 +2149,30 @@ tu_get_system_heap_size(struct tu_physical_device *physical_device)
+    return available_ram;
+ }
+ 
++/* MemAvailable, read from /proc/meminfo at most every 100 ms. VMA asks for
++ * the budget on every vmaSetCurrentFrameIndex, which ARMSX2 calls for every
++ * command buffer; each read is an open, read and close of /proc/meminfo,
++ * 60 to 90 us on the Adreno 613 and 722 phones.
++ */
++static bool
++tu_get_available_system_memory(struct tu_physical_device *physical_device,
++                               uint64_t *available)
++{
++   const uint64_t now = os_time_get_nano();
++   const uint64_t at = p_atomic_read(&physical_device->mem_available_at);
++   if (at && now - at < 100000000ull) {
++      *available = p_atomic_read(&physical_device->mem_available);
++      return true;
++   }
++
++   if (!os_get_available_system_memory(available))
++      return false;
++
++   p_atomic_set(&physical_device->mem_available, *available);
++   p_atomic_set(&physical_device->mem_available_at, now);
++   return true;
++}
++
+ static inline VkDeviceSize
+ tu_get_budget_memory(struct tu_physical_device *physical_device, uint64_t heap_used)
+ {
+@@ -2159,9 +2184,14 @@ tu_get_budget_memory(struct tu_physical_device *physical_device, uint64_t heap_u
+     */
+    const float percent = 0.9f;
+ 
+-   return vk_physical_device_heap_budget_from_system(&physical_device->vk,
+-                                                     percent, heap_size,
+-                                                     heap_used);
++   uint64_t available;
++   if (!tu_get_available_system_memory(physical_device, &available)) {
++      mesa_loge("tu: failed to query available system memory");
++      return 0;
++   }
++
++   return vk_physical_device_heap_budget(available, percent, heap_size,
++                                         heap_used);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 4b9f6e797c7..6f9ff77662b 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -193,6 +193,9 @@ struct tu_physical_device
+    uint32_t submitqueue_priority_count;
+ 
+    struct tu_memory_heap heap;
++   /* The last MemAvailable read and when (os_time_get_nano), for the budget */
++   uint64_t mem_available;
++   uint64_t mem_available_at;
+ 
+    struct vk_sync_type syncobj_type;
+    struct vk_sync_timeline_type timeline_type;
+-- 
+2.43.0
+

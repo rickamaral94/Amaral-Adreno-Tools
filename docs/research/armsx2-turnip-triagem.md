@@ -11,6 +11,9 @@ O "teste" abaixo foi feito com `git apply --check` sobre `14788da`, a série
 
 ## A — Candidatos para a próxima candidata (risco baixo, geral)
 
+Em 19/12 os quatro itens entraram na candidata 5.9.19.2 como `0011`–`0015` (o item da cópia de estado dinâmico
+ocupa dois patches). A validação de host está nas [notas](../releases/mesa-27.0.0-devel-v5.9.19.2.md).
+
 | Commit | O que faz | Aplica | Observação |
 |---|---|---|---|
 | `5f28b1d723b` tu: keep the BOs a command stream grew across a reset | Mantém os BOs de 4 MiB do cs entre resets; evita ~1.024 page faults por quadro (~3 ms de CPU no A77) em command buffers > 4 MiB | limpo | CPU apenas; libera os BOs depois de 128 gravações sem uso |

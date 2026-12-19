@@ -254,6 +254,86 @@
         "docs/audits/2026-11-14-gtav-hdr-autotune.md"
       ],
       "evidence_scope": "Reprodução local (tools/research/pipeline-repro, A740 via drm-shim, série Standard da 5.9.18.1): com VkPipelineCache semeado por um pipeline sem captura, a base expõe 1 representação e o patch expõe 3 (NIR from SPIRV, Final NIR, IR3 Assembly); frio e com cache de disco do Mesa, 3 nos dois. Caminho sem captura igual: mesmas estatísticas e mesmo acerto de cache (~0,06 ms). Aplica sobre Standard e OneUI. Not-run: hardware, CTS (dEQP-VK.pipeline.*executable_properties*), VVL."
+    },
+    {
+      "id": "armsx2-cs-keep-grown-bos",
+      "kind": "performance-cpu",
+      "status": "testing",
+      "default": true,
+      "patch": "patches/0011-tu-cs-keep-grown-bos.patch",
+      "reason": "tu_cs_reset() devolvia todos os BOs de um stream, menos o último. Um command buffer acima de 4 MiB realocava os BOs e pagava page faults a cada gravação. O patch guarda os BOs que podem ser reaproveitados e libera os que 128 gravações seguidas não usam.",
+      "source": "bmdhacks/armsx2-turnip 5f28b1d723b (axfl3-011)",
+      "license_review": "compatible-mit",
+      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "evidence": [
+        "docs/research/armsx2-turnip-triagem.md",
+        "tools/research/lab-tests/armsx2-port/README.md"
+      ],
+      "evidence_scope": "Host drm-shim FD740: gravações de 400 mil draws com reset. A 5.9.19.1 tem ~1.025 page faults por gravação; a 5.9.19.2 tem 1 depois de aquecer. Depois de 186 gravações pequenas, os BOs são liberados e reaquecem sem erro. Not-run: hardware, CTS, VVL."
+    },
+    {
+      "id": "armsx2-memavailable-budget-cache",
+      "kind": "performance-cpu",
+      "status": "testing",
+      "default": true,
+      "patch": "patches/0012-tu-memavailable-budget-cache.patch",
+      "reason": "VK_EXT_memory_budget relia /proc/meminfo a cada consulta (64 a 88 µs). O valor passa a ser guardado por 100 ms.",
+      "source": "bmdhacks/armsx2-turnip 8c968a19158 (axfl3-011), com conflito de tu_device.h resolvido à mão",
+      "license_review": "compatible-mit",
+      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "evidence": [
+        "docs/research/armsx2-turnip-triagem.md",
+        "tools/research/lab-tests/armsx2-port/README.md"
+      ],
+      "evidence_scope": "Compila e roda no host. Not-run: hardware, CTS, VVL."
+    },
+    {
+      "id": "armsx2-dynstate-copy-skip-rs-stencil",
+      "kind": "performance-cpu",
+      "status": "testing",
+      "default": true,
+      "patch": "patches/0013-vk-dynstate-copy-skip-rs-stencil.patch",
+      "reason": "vk_dynamic_graphics_state_copy pula os grupos de rasterização e de stencil quando os bytes já são iguais no destino. O resultado é o mesmo, bit a bit, incluindo os bits de dirty.",
+      "source": "bmdhacks/armsx2-turnip bc093ad2020 (axfl3-011)",
+      "license_review": "compatible-mit",
+      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "evidence": [
+        "docs/research/armsx2-turnip-triagem.md",
+        "tools/research/lab-tests/armsx2-port/README.md"
+      ],
+      "evidence_scope": "Teste aleatório da cópia antiga contra a nova (-DNDEBUG): 3 milhões de iterações, 0 diferenças; a mutação de controle é detectada. Not-run: hardware, CTS dynamic_state/pipeline, VVL."
+    },
+    {
+      "id": "armsx2-dynstate-copy-skip-more-groups",
+      "kind": "performance-cpu",
+      "status": "testing",
+      "default": true,
+      "patch": "patches/0014-vk-dynstate-copy-skip-more-groups.patch",
+      "reason": "Estende o skip aos escalares de viewport, aos retângulos de descarte, ao FSR, aos escalares de multisample e ao mapa de input attachments, com NaN excluído.",
+      "source": "bmdhacks/armsx2-turnip 548e08fdd51 (axfl3-011), aplicado com merge de 3 vias",
+      "license_review": "compatible-mit",
+      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "evidence": [
+        "docs/research/armsx2-turnip-triagem.md",
+        "tools/research/lab-tests/armsx2-port/README.md"
+      ],
+      "evidence_scope": "Mesmo teste aleatório do 0013 (os dois juntos): 0 diferenças. Not-run: hardware, CTS, VVL."
+    },
+    {
+      "id": "armsx2-early-z-safe-depth-direction",
+      "kind": "performance-gpu",
+      "status": "testing",
+      "default": true,
+      "patch": "patches/0015-tu-early-z-safe-depth-direction-sysmem.patch",
+      "reason": "Um shader que escreve gl_FragDepth com direção declarada segura para o compare op usa EARLY_Z_LATE_Z também sem LRZ (sysmem). Antes usava LATE_Z. Mesmo modo e mesma regra que o Turnip já aplicava com LRZ.",
+      "source": "bmdhacks/armsx2-turnip 008abe3382b (axfl3-011)",
+      "license_review": "compatible-mit",
+      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "evidence": [
+        "docs/research/armsx2-turnip-triagem.md",
+        "tools/research/lab-tests/armsx2-port/README.md"
+      ],
+      "evidence_scope": "Host drm-shim FD740, z_mode lido em 16 combinações. Com LRZ, igual à 5.9.19.1. Sem LRZ, EARLY_Z_LATE_Z só nas direções seguras; any e as inseguras continuam em LATE_Z. Not-run: hardware, CTS (testes de gl_FragDepth depth_*), VVL."
     }
   ]
 }
