@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brian Degenhardt <bmd@bmdhacks.com>
+Date: Tue, 10 Nov 2026 10:17:11 -0800
+Subject: [PATCH 11/15] tu: keep the BOs a command stream grew across a reset
+
+tu_cs_reset() freed every BO of a stream but the last. A stream's BOs stop
+growing at the IB size limit (4 MiB), so a recording that needs more than
+that ends with several BOs of the largest size, and every recording after
+it started from one of them and allocated the rest again. Each new BO is
+a kernel allocation, an mmap and one minor page fault per 4 KiB page as the
+driver writes into it, and each reset gave the others back.
+
+Seen on an Adreno 650 under ARMSX2: a command buffer whose "draw sub cs"
+(draw states, push descriptor sets, constants) needs 4.2 MiB takes 1,024
+page faults on the recording thread in every frame, about 3 ms of an A77,
+where a frame that needs 3.8 MiB takes none.
+
+Keep the BOs the recording used that can be handed out again: those as
+large as the next BO the stream would ask for, which is every BO once the
+stream has reached the limit. tu_cs_add_bo() hands the kept BOs out before
+it allocates. Kept BOs that 128 recordings in a row did not reach are
+freed, so one large recording does not hold its memory for the life of the
+command buffer; a reset with nothing recorded is not counted. A stream
+that fits in one BO holds exactly what it held before.
+
+The kept BOs are rewritten after a reset exactly as the one kept BO already
+was: nothing may read a stream's BOs across its reset, and a fresh BO's
+zeroes were never relied on, because most recordings already run entirely
+in a BO left over from the one before.
+
+Origem: https://github.com/bmdhacks/armsx2-turnip (tag axfl3-011), commit 5f28b1d723b0
+---
+ src/freedreno/vulkan/tu_cs.cc | 109 +++++++++++++++++++++++++++-------
+ src/freedreno/vulkan/tu_cs.h  |  12 ++++
+ 2 files changed, 100 insertions(+), 21 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index 57508f82067..aeb01e9994f 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -93,12 +93,12 @@ tu_cs_init_suballoc(struct tu_cs *cs, struct tu_device *device,
+ void
+ tu_cs_finish(struct tu_cs *cs)
+ {
+-   for (uint32_t i = 0; i < cs->read_only.bo_count; ++i) {
++   for (uint32_t i = 0; i < cs->read_only.kept_count; ++i) {
+       TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
+       tu_bo_finish(cs->device, cs->read_only.bos[i]);
+    }
+ 
+-   for (uint32_t i = 0; i < cs->read_write.bo_count; ++i) {
++   for (uint32_t i = 0; i < cs->read_write.kept_count; ++i) {
+       TU_RMV(resource_destroy, cs->device, cs->read_write.bos[i]);
+       tu_bo_finish(cs->device, cs->read_write.bos[i]);
+    }
+@@ -168,8 +168,27 @@ tu_cs_add_bo(struct tu_cs *cs, uint32_t size)
+ 
+    struct tu_bo_array *bos = cs->writeable ? &cs->read_write : &cs->read_only;
+ 
++   /* Take a BO kept by tu_cs_reset() if one is large enough. Its contents
++    * are stale, like those of the BO a reset stream starts in.
++    */
++   for (uint32_t i = bos->bo_count; i < bos->kept_count; ++i) {
++      struct tu_bo *kept_bo = bos->bos[i];
++      if (kept_bo->size < (uint64_t) size * sizeof(uint32_t))
++         continue;
++
++      bos->bos[i] = bos->bos[bos->bo_count];
++      bos->bos[bos->bo_count++] = kept_bo;
++
++      cs->start = cs->cur = cs->reserved_end =
++         static_cast<uint32_t *>(kept_bo->map);
++      cs->end = cs->start +
++                tu_sanitize_ib_size(kept_bo->size / sizeof(uint32_t));
++
++      return VK_SUCCESS;
++   }
++
+    /* grow cs->bos if needed */
+-   if (bos->bo_count == bos->bo_capacity) {
++   if (bos->kept_count == bos->bo_capacity) {
+       uint32_t new_capacity = MAX2(4, 2 * bos->bo_capacity);
+       struct tu_bo **new_bos = static_cast<struct tu_bo **>(
+          realloc(bos->bos, new_capacity * sizeof(struct tu_bo *)));
+@@ -201,6 +220,12 @@ tu_cs_add_bo(struct tu_cs *cs, uint32_t size)
+ 
+    TU_RMV(cmd_buffer_bo_create, cs->device, new_bo);
+ 
++   /* The new BO goes after the ones in use; the kept BO in its place moves
++    * to the end.
++    */
++   if (bos->bo_count < bos->kept_count)
++      bos->bos[bos->kept_count] = bos->bos[bos->bo_count];
++   bos->kept_count++;
+    bos->bos[bos->bo_count++] = new_bo;
+ 
+    cs->start = cs->cur = cs->reserved_end = static_cast<uint32_t *>(new_bo->map);
+@@ -541,6 +566,61 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
+    return VK_SUCCESS;
+ }
+ 
++/**
++ * Make the BOs of one array of \a cs ready for the next recording. \a cur is
++ * where the array's next packet would have gone.
++ *
++ * The last BO the recording used is kept and comes first, as it always did:
++ * it is the largest while the stream is still growing. The others are kept
++ * too if tu_cs_add_bo() can hand them out again, that is if they are as large
++ * as the next BO the stream would ask for. A recording that needs more than
++ * one BO of the largest size then takes the rest back instead of allocating
++ * them, and taking the kernel's page faults on them, every time.
++ *
++ * Kept BOs that TU_CS_KEPT_BO_RECORDINGS recordings in a row did not reach
++ * are freed. A reset with nothing recorded is not counted.
++ */
++static void
++tu_cs_reset_bos(struct tu_cs *cs, struct tu_bo_array *bos, uint32_t *cur)
++{
++   if (!bos->bo_count)
++      return;
++
++   const bool recorded =
++      bos->bo_count > 1 || cur != static_cast<uint32_t *>(bos->bos[0]->map);
++   bool free_unused = false;
++
++   if (bos->bo_count == bos->kept_count) {
++      if (recorded)
++         bos->unused_recordings = 0;
++   } else if (recorded &&
++              ++bos->unused_recordings >= TU_CS_KEPT_BO_RECORDINGS) {
++      free_unused = true;
++      bos->unused_recordings = 0;
++   }
++
++   struct tu_bo *last = bos->bos[bos->bo_count - 1];
++   bos->bos[bos->bo_count - 1] = bos->bos[0];
++   bos->bos[0] = last;
++
++   const uint64_t next_size = (uint64_t) cs->next_bo_size * sizeof(uint32_t);
++   uint32_t kept_count = 1;
++   for (uint32_t i = 1; i < bos->kept_count; ++i) {
++      struct tu_bo *bo = bos->bos[i];
++      const bool unused = i >= bos->bo_count;
++
++      if (bo->size < next_size || (unused && free_unused)) {
++         TU_RMV(resource_destroy, cs->device, bo);
++         tu_bo_finish(cs->device, bo);
++      } else {
++         bos->bos[kept_count++] = bo;
++      }
++   }
++
++   bos->kept_count = kept_count;
++   bos->bo_count = 1;
++}
++
+ /**
+  * Reset a command stream to its initial state.  This discards all comand
+  * packets in \a cs, but does not necessarily release all resources.
+@@ -557,33 +637,20 @@ tu_cs_reset(struct tu_cs *cs)
+       return;
+    }
+ 
+-   for (uint32_t i = 0; i + 1 < cs->read_only.bo_count; ++i) {
+-      TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_only.bos[i]);
+-   }
+-
+-   for (uint32_t i = 0; i + 1 < cs->read_write.bo_count; ++i) {
+-      TU_RMV(resource_destroy, cs->device, cs->read_write.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_write.bos[i]);
+-   }
+-
+    assert(!cs->writeable);
+ 
+-   if (cs->read_only.bo_count) {
+-      cs->read_only.bos[0] = cs->read_only.bos[cs->read_only.bo_count - 1];
+-      cs->read_only.bo_count = 1;
++   /* cs->cur is the read-only array's while the stream is not writeable. */
++   tu_cs_reset_bos(cs, &cs->read_only, cs->cur);
++   tu_cs_reset_bos(cs, &cs->read_write, cs->read_write.start);
+ 
++   if (cs->read_only.bo_count) {
+       cs->start = cs->cur = cs->reserved_end = static_cast<uint32_t *>(cs->read_only.bos[0]->map);
+       cs->end = cs->start + tu_sanitize_ib_size(cs->read_only.bos[0]->size /
+                                                 sizeof(uint32_t));
+    }
+ 
+-   if (cs->read_write.bo_count) {
+-      cs->read_write.bos[0] = cs->read_write.bos[cs->read_write.bo_count - 1];
+-      cs->read_write.bo_count = 1;
+-
++   if (cs->read_write.bo_count)
+       cs->read_write.start = static_cast<uint32_t *>(cs->read_write.bos[0]->map);
+-   }
+ 
+    cs->entry_count = 0;
+ }
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+index 4c1bef2f863..b58a3750e1e 100644
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -71,10 +71,22 @@ struct tu_draw_state {
+    bool writeable;
+ };
+ 
++/* A stream that keeps BOs it is not using frees them after this many
++ * recordings in a row that did not need them.
++ */
++#define TU_CS_KEPT_BO_RECORDINGS 128
++
+ struct tu_bo_array {
+    struct tu_bo **bos;
++   /* BOs holding the current recording. */
+    uint32_t bo_count;
++   /* BOs owned: the first bo_count in use, the rest kept from earlier
++    * recordings for tu_cs_add_bo() to hand out again.
++    */
++   uint32_t kept_count;
+    uint32_t bo_capacity;
++   /* Recordings in a row that left kept BOs unused. */
++   uint32_t unused_recordings;
+    uint32_t *start;
+ };
+ 
+-- 
+2.43.0
+

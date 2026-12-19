@@ -9,12 +9,16 @@ permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 
 ## Candidata atual
 
-**5.9.19.1** (pré-release): Mesa `27.0.0-devel`, commit
+**5.9.19.2** (pré-release): mesma Mesa da Latest, `27.0.0-devel`, commit
 `8e0f6be8759fa657e80f6cade416970097df1c81` (main de 18/11/2026), headers Vulkan `1.4.368`.
-Traz o upstream de 14 a 18/11, com correções de alias no ir3 e LRZ desligado em depth importado, e o
-patch `0010`: a captura de estatísticas e código dos shaders passa a funcionar com o cache do app
-quente. Hardware desta Mesa, CTS e VVL: not-run. A Latest continua sendo a 5.8.17.1. Veja as
-[notas](docs/releases/mesa-27.0.0-devel-v5.9.19.1.md).
+Acrescenta cinco patches do Turnip do ARMSX2 (`0011`–`0015`) que cortam trabalho do driver sem mudar a imagem:
+- reaproveita a memória dos command buffers grandes;
+- guarda por 100 ms o orçamento de memória;
+- deixa mais barata a troca de pipeline;
+- adianta o teste de profundidade em sysmem para shaders que escrevem profundidade com direção segura.
+
+Hardware, CTS e VVL: not-run. A Latest continua sendo a 5.9.19.1. Veja as
+[notas](docs/releases/mesa-27.0.0-devel-v5.9.19.2.md).
 
 Os defaults de GCM, suballocadores e regras BOTW/TOTK voltam ao upstream.
 As extensões Amaral de profundidade não são expostas sem qualificação do caminho
