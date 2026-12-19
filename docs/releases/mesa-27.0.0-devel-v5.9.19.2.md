@@ -47,7 +47,13 @@ rejeição de profundidade, e só quando o resultado é provadamente o mesmo.
     - 5.9.19.1: ~1.025 page faults em cada gravação.
     - 5.9.19.2: 1 page fault depois de aquecer.
     - Depois de 186 gravações pequenas, os BOs são liberados e reaquecem sem erro.
-- Série Standard e OneUI aplicam sobre `8e0f6be`. Build Android das duas: ver o PR de integração.
+- Série Standard e OneUI aplicam sobre `8e0f6be`. Build Android local das duas (NDK r29) ok e `validate_artifact` ok:
+  - Standard: ZIP `9e5bc3ba92b0b6b87d5a1b62dc57598dd6df5af8c2b3f113719a54619395ca89`, ELF
+    `b0f4028b02e9d59bf4861c297ee1d27489c181619c4106ae13fb13ce4796cf08`, build-id
+    `11fb57d50d48606b5ccfc7c78c837f97ed857e12`.
+  - OneUI: ZIP `a63238d83d841ac62623e704199395a46f4522bfa9bc522ca93e228e3d83be74`, ELF
+    `20fad25e9dccda4193a7429da517b0b498b71dcdbf119856ff2c868db99f2430`.
+  - Os hashes da build de publicação (CI, dupla build reproduzível) valem sobre estes.
 - **Hardware: not-run.** Teste pedido antes de qualquer promoção:
   - **A740, Odin 2 Portal:** GTA V (Gtavport), BOTW e TOTK contra a 5.9.19.1. Observar tempo de CPU do driver,
     travamentos e defeitos de imagem, sobretudo em profundidade (`0015`) e em estados de pipeline trocados (`0013`
