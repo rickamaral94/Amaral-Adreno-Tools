@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brian Degenhardt <bmd@bmdhacks.com>
+Date: Mon, 16 Nov 2026 19:51:52 -0800
+Subject: [PATCH 15/15] tu: test depth early for a depth-writing shader with a
+ safe direction, without LRZ
+
+A fragment shader that writes gl_FragDepth with a declared direction
+(depth_less under GREATER or GREATER_OR_EQUAL, depth_greater under LESS or
+LESS_OR_EQUAL, depth_unchanged under any op) cannot pass the depth test
+with its written depth after failing it with the interpolated one. Turnip
+already used EARLY_Z_LATE_Z for such shaders, but only when LRZ was valid.
+In a sysmem pass, which never has valid LRZ, force_late_z was set from
+writes_pos alone and every such shader was tested late, after shading.
+
+Decide force_late_z from the direction and the compare op before the LRZ
+checks, and let the depth plane take EARLY_Z_LATE_Z whenever force_late_z
+is clear. Shaders without a declared direction program the same state as
+before. The A630/A650 guard for EARLY_Z_LATE_Z with a discarding shader on
+D32S8 is unchanged.
+
+Origem: https://github.com/bmdhacks/armsx2-turnip (tag axfl3-011), commit 008abe3382b1
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc |  9 ++++-
+ src/freedreno/vulkan/tu_lrz.cc        | 57 ++++++++++++++++-----------
+ 2 files changed, 42 insertions(+), 24 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 8e82c287ed7..b0609e9f4d0 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8303,9 +8303,14 @@ tu6_build_depth_plane_z_mode(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ 
+    /* If there is explicit depth direction in FS writing gl_FragDepth
+     * may be compatible with LRZ test.
++    *
++    * Without LRZ the same holds for the per-pixel test: a shader whose
++    * declared depth direction is safe for the compare op (force_late_z is
++    * false, see tu6_calculate_lrz_state) is tested early to reject and
++    * tested and written again late with the depth it writes.
+     */
+-   if (cmd->state.lrz.enabled && fs->variant->writes_pos &&
+-       zmode == A6XX_EARLY_Z) {
++   if (fs->variant->writes_pos && zmode == A6XX_EARLY_Z &&
++       (cmd->state.lrz.enabled || !cmd->state.lrz.force_late_z)) {
+       zmode = A6XX_EARLY_Z_LATE_Z;
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 1ae27c2475f..36c0e8305b6 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -1286,6 +1286,33 @@ tu_lrz_track_stencil_tag_state(struct tu_cmd_buffer *cmd, uint32_t a)
+       tu_lrz_disable_write_for_rp(cmd, "stencil write based on depth test");
+ }
+ 
++/* A fragment shader that writes depth in a declared direction keeps the
++ * early depth test when the compare op makes that direction safe: with a
++ * LESS layout under GREATER or GREATER_OR_EQUAL (or GREATER under LESS or
++ * LESS_OR_EQUAL), a fragment that fails with its interpolated depth also
++ * fails with the depth the shader writes. UNCHANGED is safe under any op.
++ */
++static bool
++tu_fs_depth_direction_allows_early_z(const struct tu_cmd_buffer *cmd,
++                                     const struct tu_shader *fs,
++                                     VkCompareOp op)
++{
++   if (cmd->device->instance->drirc.misc.ignore_frag_depth_direction)
++      return false;
++
++   switch (fs->variant->fs.depth_layout) {
++   case FRAG_DEPTH_LAYOUT_UNCHANGED:
++      return true;
++   case FRAG_DEPTH_LAYOUT_GREATER:
++      return op == VK_COMPARE_OP_LESS || op == VK_COMPARE_OP_LESS_OR_EQUAL;
++   case FRAG_DEPTH_LAYOUT_LESS:
++      return op == VK_COMPARE_OP_GREATER ||
++             op == VK_COMPARE_OP_GREATER_OR_EQUAL;
++   default:
++      return false;
++   }
++}
++
+ template <chip CHIP>
+ static struct __GRAS_LRZ_CNTL
+ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+@@ -1300,8 +1327,13 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+ 
+    struct __GRAS_LRZ_CNTL gras_lrz_cntl = { 0 };
+ 
++   /* Decided here, before the LRZ checks below, because the depth plane's
++    * z_mode uses it whether or not LRZ is valid (sysmem passes never have
++    * valid LRZ).
++    */
+    cmd->state.lrz.force_late_z =
+-      fs->variant->writes_pos && !fs->variant->fs.early_fragment_tests;
++      fs->variant->writes_pos && !fs->variant->fs.early_fragment_tests &&
++      !tu_fs_depth_direction_allows_early_z(cmd, fs, depth_compare_op);
+ 
+    if (!cmd->state.lrz.valid) {
+       return gras_lrz_cntl;
+@@ -1358,29 +1390,10 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+     * make fragment to NOT pass with GREATER depth test. We just have to
+     * enable late Z test.
+     */
+-   if (!disable_lrz_due_to_fs && fs->variant->writes_pos &&
+-       !fs->variant->fs.early_fragment_tests &&
+-       !cmd->device->instance->drirc.misc.ignore_frag_depth_direction) {
+-      if (fs->variant->fs.depth_layout == FRAG_DEPTH_LAYOUT_NONE ||
+-          fs->variant->fs.depth_layout == FRAG_DEPTH_LAYOUT_ANY) {
++   if (fs->variant->writes_pos && !fs->variant->fs.early_fragment_tests) {
++      if (!tu_fs_depth_direction_allows_early_z(cmd, fs, depth_compare_op))
+          disable_lrz_due_to_fs = true;
+-      } else {
+-         if (fs->variant->fs.depth_layout == FRAG_DEPTH_LAYOUT_GREATER) {
+-            disable_lrz_due_to_fs =
+-               depth_compare_op != VK_COMPARE_OP_LESS &&
+-               depth_compare_op != VK_COMPARE_OP_LESS_OR_EQUAL;
+-         } else if (fs->variant->fs.depth_layout == FRAG_DEPTH_LAYOUT_LESS) {
+-            disable_lrz_due_to_fs =
+-               depth_compare_op != VK_COMPARE_OP_GREATER &&
+-               depth_compare_op != VK_COMPARE_OP_GREATER_OR_EQUAL;
+-         }
+-         /* FRAG_DEPTH_LAYOUT_UNCHANGED is always OK.*/
+-      }
+-
+       cmd->state.lrz.force_late_z = disable_lrz_due_to_fs;
+-   } else if (fs->variant->writes_pos && !fs->variant->fs.early_fragment_tests) {
+-      disable_lrz_due_to_fs = true;
+-      cmd->state.lrz.force_late_z = true;
+    } else {
+       cmd->state.lrz.force_late_z = false;
+    }
+-- 
+2.43.0
+
