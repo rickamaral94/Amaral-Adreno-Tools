@@ -68,6 +68,8 @@ rejeição de profundidade, e só quando o resultado é provadamente o mesmo.
     - p99 de 42,7 ms, causado pela compilação de pipelines novos, não pelo driver.
   - Os números não se comparam com os da 5.9.19.1, porque a cena e a duração foram outras.
   - Parecer: sem regressão no BOTW. Não houve A/B de desempenho, porque o ganho esperado fica abaixo do ruído.
+  - Rick conferiu a imagem: igual à da 5.9.19.1. O port adotou a 5.9.19.2 como driver de referência no Odin (Botwnspxci
+    `docs/logs/TURNIP.md`, commit `e8107c3`).
 - CTS e VVL: **not-run**. Os grupos que mais importam são `dEQP-VK.dynamic_state.*`, `dEQP-VK.pipeline.*` e os
   testes de `gl_FragDepth` com `depth_*`.
 
