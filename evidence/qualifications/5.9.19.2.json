@@ -1,0 +1,66 @@
+{
+  "version": "5.9.19.2",
+  "mesa_commit": "8e0f6be8759fa657e80f6cade416970097df1c81",
+  "patchset_sha256": "e24c73f5f55274671c813178eb5e23e6728f958898cd1abd272d2afa90751920",
+  "artifacts": {
+    "standard": {
+      "zip_sha256": "7ec04137121ed90a88e1d9e918589aace50947910904af4e4ee083d619b069ad",
+      "elf_sha256": "a92f6ad872e0e059ae277b209bb3cedb878da43190d5b9646429b303eed5675e"
+    },
+    "oneui": {
+      "zip_sha256": "772d5e7decbb55c602b7b8b333291a9d9ad2aa6afba51fc4a668c96499cb0251",
+      "elf_sha256": "e81a37904f7ab18eced0d32e1fa637b72ff1ad3113c1d201e5c5054a20b939a3"
+    }
+  },
+  "ci": {
+    "status": "pass",
+    "evidence": [
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/actions/runs/50570114949",
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/actions/runs/50570130683",
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/pull/48"
+    ]
+  },
+  "reproducibility": {
+    "status": "pass",
+    "evidence": [
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/releases/download/mesa-27.0.0-devel-v5.9.19.2/REPRODUCIBILITY_standard.txt",
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/releases/download/mesa-27.0.0-devel-v5.9.19.2/REPRODUCIBILITY_oneui.txt"
+    ]
+  },
+  "cts": {
+    "status": "not-run"
+  },
+  "vvl": {
+    "status": "not-run"
+  },
+  "regressions": {
+    "status": "not-run"
+  },
+  "hardware": {
+    "status": "pass",
+    "families": [
+      "A7xx"
+    ],
+    "evidence": [
+      "docs/tests/2026-12-19-v5.9.19.2-owner-botw.md"
+    ],
+    "scope": "BOTW (Botwnspxci 0.7.1-amaral.27) no Odin 2 Portal (A740), 19/12/2026: duas sessões sem device lost nem erro de Vulkan, imagem conferida pelo dono. O ELF carregado foi a build local Standard do mesmo código (b0f4028b…); o ELF publicado (a92f6ad8…) difere só nas strings de caminho das fontes. GTA V e TOTK, A8xx e A6xx não testados nesta versão."
+  },
+  "ab": {
+    "status": "not-run"
+  },
+  "reviewer": "claude (integração dos patches do ARMSX2, testes de equivalência no host e verificação do pacote publicado)",
+  "reviewed_at": "2026-12-20",
+  "owner_exception": {
+    "approved_by": "rickamaral94",
+    "approved_at": "2026-12-20",
+    "rationale": "O dono conferiu a 5.9.19.2 no A740 com o BOTW e pediu a publicação como release sem esperar CTS, VVL, regressões formais, A/B de 5 rodadas e cobertura A6xx/A8xx.",
+    "waived": [
+      "cts",
+      "vvl",
+      "regressions",
+      "ab",
+      "hardware_families"
+    ]
+  }
+}
