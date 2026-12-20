@@ -59,6 +59,15 @@ rejeição de profundidade, e só quando o resultado é provadamente o mesmo.
     travamentos e defeitos de imagem, sobretudo em profundidade (`0015`) e em estados de pipeline trocados (`0013`
     e `0014`).
   - Um jogo do Eden ou do Winlator/DXVK, que consulta o orçamento de memória com frequência (`0012`).
+- **Campo, 19/12, BOTW (Botwnspxci 0.7.1-amaral.27, Odin 2 Portal, A740):** volta de regressão, Standard.
+  - O ELF carregado confere com a build local (sha256 `b0f4028b…`, build-id `11fb57d5…`).
+  - Duas sessões, de ~3 e ~4 minutos, sem device lost, travamento nem erro de Vulkan.
+  - O jogo ficou no teto de 30 FPS reais, com geração 2x, 1× e LRZ ligado.
+  - Medição de 60 s, com só ~15 s de gameplay (o resto foi evento):
+    - GPU de 17,5 ms por quadro real e CPU de render de 12,6 ms;
+    - p99 de 42,7 ms, causado pela compilação de pipelines novos, não pelo driver.
+  - Os números não se comparam com os da 5.9.19.1, porque a cena e a duração foram outras.
+  - Parecer: sem regressão no BOTW. Não houve A/B de desempenho, porque o ganho esperado fica abaixo do ruído.
 - CTS e VVL: **not-run**. Os grupos que mais importam são `dEQP-VK.dynamic_state.*`, `dEQP-VK.pipeline.*` e os
   testes de `gl_FragDepth` com `depth_*`.
 
