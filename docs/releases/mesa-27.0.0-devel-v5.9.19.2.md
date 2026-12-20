@@ -2,7 +2,7 @@
 
 ## Classificação
 
-**Candidata (pré-release).** A Latest continua sendo a 5.9.19.1.
+**Pré-release para A/B.**
 
 ## Base rastreável
 
@@ -53,7 +53,11 @@ rejeição de profundidade, e só quando o resultado é provadamente o mesmo.
     `11fb57d50d48606b5ccfc7c78c837f97ed857e12`.
   - OneUI: ZIP `a63238d83d841ac62623e704199395a46f4522bfa9bc522ca93e228e3d83be74`, ELF
     `20fad25e9dccda4193a7429da517b0b498b71dcdbf119856ff2c868db99f2430`.
-  - Os hashes da build de publicação (CI, dupla build reproduzível) valem sobre estes.
+  - Os hashes da build de publicação (CI, dupla build reproduzível) valem sobre estes:
+    - Standard: ZIP `7ec04137121ed90a88e1d9e918589aace50947910904af4e4ee083d619b069ad`, ELF
+      `a92f6ad872e0e059ae277b209bb3cedb878da43190d5b9646429b303eed5675e`.
+    - OneUI: ZIP `772d5e7decbb55c602b7b8b333291a9d9ad2aa6afba51fc4a668c96499cb0251`, ELF
+      `e81a37904f7ab18eced0d32e1fa637b72ff1ad3113c1d201e5c5054a20b939a3`.
 - **Hardware: not-run.** Teste pedido antes de qualquer promoção:
   - **A740, Odin 2 Portal:** GTA V (Gtavport), BOTW e TOTK contra a 5.9.19.1. Observar tempo de CPU do driver,
     travamentos e defeitos de imagem, sobretudo em profundidade (`0015`) e em estados de pipeline trocados (`0013`
@@ -72,6 +76,18 @@ rejeição de profundidade, e só quando o resultado é provadamente o mesmo.
     `docs/logs/TURNIP.md`, commit `e8107c3`).
 - CTS e VVL: **not-run**. Os grupos que mais importam são `dEQP-VK.dynamic_state.*`, `dEQP-VK.pipeline.*` e os
   testes de `gl_FragDepth` com `depth_*`.
+
+## Promoção por exceção do dono
+
+Em 20/12/2026 o Rick pediu a publicação desta versão como release, depois de conferir no Odin 2 Portal (A740) que o
+BOTW não regrediu nem mudou a imagem ([relato](../tests/2026-12-19-v5.9.19.2-owner-botw.md)).
+
+A promoção usou a exceção do dono do `promotion_gate`, registrada em `evidence/qualifications/5.9.19.2.json`.
+
+- **Dispensados, e registrados como not-run:** CTS, VVL, regressões formais, A/B de 5 rodadas e cobertura A6xx/A8xx.
+- **Cumpridos:** identidade exata dos artefatos publicados, CI, dupla build reproduzível e hardware A7xx.
+- **Ressalva:** o ELF testado no Odin foi a build local do mesmo código. Ele difere do publicado só nas strings de
+  caminho das fontes.
 
 ## Variantes
 
