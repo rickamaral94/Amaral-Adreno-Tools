@@ -114,7 +114,9 @@ def main():
 
     ccu_patch = read_text("patches/0016-tu-a7xx-ccu-cntl-br-only.patch")
     assert "TU_A7XX_CCU_CNTL" in ccu_patch
-    assert "tu7_thread_control(cs, CP_SET_THREAD_BR)" in ccu_patch
+    assert "tu_a7xx_is_rb_nonctx_reg" in ccu_patch
+    assert "CP_COND_REG_EXEC_0_BR" in ccu_patch
+    assert "tu7_thread_control" not in ccu_patch
     assert "patches/0016-tu-a7xx-ccu-cntl-br-only.patch" in patch_manifest["standard"]
     assert not (ROOT / "patches/0009-tu-program-state-pointer.patch").exists()
 
