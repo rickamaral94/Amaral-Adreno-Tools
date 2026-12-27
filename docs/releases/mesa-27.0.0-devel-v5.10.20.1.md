@@ -104,6 +104,15 @@ O `0015` (EARLY_Z_LATE_Z sem LRZ) continua compatível com o `456a0eea083`, que 
   - `0013` e `0014`: comparação aleatória com a cópia do upstream `34e5db8`, compiladas com `-DNDEBUG`. Em 3.000.000
     de iterações não houve nenhuma diferença.
 - A árvore Standard que o `apply_patches.py` gera é idêntica à testada no host.
+- Build Android local das duas variantes (NDK r29) ok e `validate_artifact` ok:
+  - Standard: ZIP `a9d93214974ff2c9f9873c1db75a2abd1bb8fcd1fb5d941c57a40a832fa3eb7d`, ELF
+    `6621177f0d65660a08feab4379d896e74b922488c23c1bf53f9efc96e8e8a249`, build-id
+    `edf3500a51adba27db4b3edc3a9637e5ffac514a`.
+  - OneUI: ZIP `a82d6bac6feb66474bc88cdebda1beadce3d6479cd31298ec0f75ca36c5596f4`, ELF
+    `1420367dca8df525d47756e7218d4637d4f37e40c2faab432055487c7d04bce9`, build-id
+    `ac57edcd133b4b8d8be74b6eeaf2ceaf9013beb1`.
+  - A build de publicação (CI, dupla build reproduzível) terá outros hashes. A diferença vem só dos caminhos de fonte
+    embutidos, como na 5.9.19.2. Os hashes que valem são os publicados.
 - Not-run: hardware, CTS, VVL.
 
 ## Pedido 3: outros cortes de tempo de GPU em 1600x900
