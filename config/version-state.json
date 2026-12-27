@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "current_version": "5.10.20.2",
-  "stable_version": "5.10.20.1",
+  "stable_version": "5.10.20.2",
   "mesa": {
     "generation": 5,
     "normalized_version": "27.0.0"
@@ -13,10 +13,6 @@
   "amaral_revision": 20,
   "upstream_revision": 2,
   "last_released_mesa_commit": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
-  "stable_patchset_sha256": "99a7cb5916b5101d0d8ec2aa5d3ed3aad13b1ebaa59f68b296e10b036c738b48",
-  "candidate": {
-    "version": "5.10.20.2",
-    "patchset_sha256": "c47a4e0dc5882e54005d26882c908450f78c0af4e131a89d4c0bfcbbd0a6368b",
-    "mesa_commit": "34e5db8952f1ab54c9559cb9c8580ab6acd25218"
-  }
+  "stable_patchset_sha256": "c47a4e0dc5882e54005d26882c908450f78c0af4e131a89d4c0bfcbbd0a6368b",
+  "candidate": null
 }
