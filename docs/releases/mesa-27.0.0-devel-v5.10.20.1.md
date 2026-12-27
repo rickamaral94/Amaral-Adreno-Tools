@@ -2,7 +2,7 @@
 
 ## Classificação
 
-**Pré-release para A/B.**
+**Latest estável.**
 
 ## Base rastreável
 
@@ -124,6 +124,41 @@ dinâmicos.
 Não entrou nenhuma mudança de autotune. No A/B de 27/12 no Odin 2 a 680 MHz, o padrão BANDWIDTH ganhou de `profiled`,
 `prefer_sysmem` e `prefer_gmem`. Também não entrou nenhuma mudança sem medição nas passagens `6 color 1600x900` (8,35
 ms) e `8 color 1600x900` (1,52 ms). O próximo passo é medir essas duas com `br` e `both` antes de propor algo mais.
+
+## Hashes publicados
+
+A build de publicação foi o run 52116761740, com dupla build reproduzível. Estes hashes valem sobre os da build local:
+
+- Standard: ZIP `d4f44bdb1343fc89dfc648c032c62d6701f8f0f066ac0ef9e0f0c54d46f1a7e5`, ELF
+  `95fc45c1605ed44b8fce2f622b710839a9d2573d719f62e4416a178a48f2def7`, build-id
+  `9983c9051b2b4eee84102710a984ec0ef6bfa0f1`.
+- OneUI: ZIP `24795552f142f17bd8d92eaa58204f041bc8f48f5b5919b719bf2f12ebf04c3f`, ELF
+  `c447b89c91229e1b0948ecd8bb03c0925e825531bccd2b389a12ef1b0c88d1b8`, build-id
+  `898fe462c1f2f2537d5568af6668731578f2fbce`.
+
+## Testes de campo (27/12/2026, Odin 2 Portal, A740, ELF publicado da Standard)
+
+- **BOTW** (Grande Platô, 680 MHz):
+  - FPS: 50,4 / 50,6 / 50,5 / 49,8, contra 49,3 / 49,5 / 49,2 na 5.9.19.2.
+  - O passe `6 color 1600x900` foi de 8,3–8,4 ms para 8,2–8,3 ms.
+  - Com `br`, o aviso AHB `0x10008e07` some, mas aparece o `0x10008e01`. A 5.10.20.2 trata esse.
+- **TOTK** (caverna, 475 MHz, 4 rodadas alternadas de 20 medições):
+  - FPS médio 51,0 / 51,0, contra 49,5 / 48,8 na 5.9.19.1.
+  - Mediana 50,6 / 50,9, contra 47,5 / 46,8.
+- Imagem e saves iguais nos dois jogos.
+- Relato completo: [docs/tests/2026-12-27-v5.10.20.1-owner-botw-totk.md](../tests/2026-12-27-v5.10.20.1-owner-botw-totk.md).
+
+## Promoção por exceção do dono
+
+Em 27/12/2026 o Rick pediu a 5.10.20.1 como Latest, no lugar da 5.9.19.2, depois dos testes de BOTW e TOTK acima.
+
+A promoção usou a exceção do dono do `promotion_gate`, registrada em `evidence/qualifications/5.10.20.1.json`.
+
+- **Dispensados, e registrados como not-run:** CTS, VVL, regressões formais, A/B de 5 rodadas e cobertura A6xx/A8xx.
+- **Cumpridos:**
+  - identidade exata dos artefatos publicados;
+  - CI e dupla build reproduzível;
+  - hardware A7xx, com o próprio ELF publicado.
 
 ## Variantes
 

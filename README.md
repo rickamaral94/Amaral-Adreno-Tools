@@ -17,7 +17,7 @@ permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 - Base Mesa nova desde a 5.10.20.1: entre outros, a correção ir3 das constantes de VS no A740 e o clear genérico no
   A7XX. O `0009` saiu (já está no upstream), e o `0002` ficou só com o perfil do A825.
 
-Hardware, CTS e VVL: not-run. A Latest continua sendo a 5.9.19.2. Veja as
+Hardware, CTS e VVL: not-run. A Latest é a 5.10.20.1. Veja as
 [notas](docs/releases/mesa-27.0.0-devel-v5.10.20.2.md).
 
 Os defaults de GCM, suballocadores e regras BOTW/TOTK voltam ao upstream.

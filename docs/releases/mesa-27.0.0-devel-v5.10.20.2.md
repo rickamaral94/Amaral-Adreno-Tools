@@ -9,7 +9,7 @@
 - Mesa: `27.0.0-devel`
 - Mesa commit: `34e5db8952f1ab54c9559cb9c8580ab6acd25218`
 - Mesa HEAD: pan/midgard: Fix helper invocation analysis with infinite loops
-- Commit anterior: `8e0f6be8759fa657e80f6cade416970097df1c81` (5.9.19.2); mesma Mesa da 5.10.20.1
+- Commit anterior: `34e5db8952f1ab54c9559cb9c8580ab6acd25218` (5.10.20.1, Latest): a Mesa é a mesma
 - Vulkan headers: `1.4.370`
 - Backend: Turnip/Freedreno + KGSL
 - ABI: Android AArch64 (`armv8-a`)
@@ -17,7 +17,8 @@
 
 ## Mudanças em relação à 5.10.20.1
 
-A Mesa é a mesma. Muda só o `0016`.
+A Mesa é a mesma. Muda só o `0016`. Sai como pré-release para A/B, e a Latest continua a 5.10.20.1 (promovida em
+27/12/2026).
 
 **O que o teste da 5.10.20.1 mostrou.** Valhalla testou a 5.10.20.1 no Odin 2 Portal, a 680 MHz, com o BOTW no Grande Platô:
 

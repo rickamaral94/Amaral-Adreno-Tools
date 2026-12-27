@@ -1,0 +1,66 @@
+{
+  "version": "5.10.20.1",
+  "mesa_commit": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
+  "patchset_sha256": "99a7cb5916b5101d0d8ec2aa5d3ed3aad13b1ebaa59f68b296e10b036c738b48",
+  "artifacts": {
+    "standard": {
+      "zip_sha256": "d4f44bdb1343fc89dfc648c032c62d6701f8f0f066ac0ef9e0f0c54d46f1a7e5",
+      "elf_sha256": "95fc45c1605ed44b8fce2f622b710839a9d2573d719f62e4416a178a48f2def7"
+    },
+    "oneui": {
+      "zip_sha256": "24795552f142f17bd8d92eaa58204f041bc8f48f5b5919b719bf2f12ebf04c3f",
+      "elf_sha256": "c447b89c91229e1b0948ecd8bb03c0925e825531bccd2b389a12ef1b0c88d1b8"
+    }
+  },
+  "ci": {
+    "status": "pass",
+    "evidence": [
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/actions/runs/52116586166",
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/actions/runs/52116761740",
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/pull/50"
+    ]
+  },
+  "reproducibility": {
+    "status": "pass",
+    "evidence": [
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/releases/download/mesa-27.0.0-devel-v5.10.20.1/REPRODUCIBILITY_standard.txt",
+      "https://github.com/rickamaral94/Amaral-Adreno-Tools/releases/download/mesa-27.0.0-devel-v5.10.20.1/REPRODUCIBILITY_oneui.txt"
+    ]
+  },
+  "cts": {
+    "status": "not-run"
+  },
+  "vvl": {
+    "status": "not-run"
+  },
+  "regressions": {
+    "status": "not-run"
+  },
+  "hardware": {
+    "status": "pass",
+    "families": [
+      "A7xx"
+    ],
+    "evidence": [
+      "docs/tests/2026-12-27-v5.10.20.1-owner-botw-totk.md"
+    ],
+    "scope": "Odin 2 Portal (A740), 27/12/2026, com o ELF publicado da Standard (95fc45c1…) conferido no log de cada jogo. BOTW, Grande Platô, 680 MHz: ~2% acima da 5.9.19.2, imagem e saves iguais. TOTK, caverna, 475 MHz: ~4% acima da 5.9.19.1 em 4 rodadas alternadas de 20 medições, imagem e saves iguais. OneUI, Eden, Cemu, ARMSX2, GTA V, A6xx e A8xx não testados."
+  },
+  "ab": {
+    "status": "not-run"
+  },
+  "reviewer": "claude (rebase sobre o Mesa 34e5db8, patch 0016, testes no host e verificação do pacote publicado)",
+  "reviewed_at": "2026-12-27",
+  "owner_exception": {
+    "approved_by": "rickamaral94",
+    "approved_at": "2026-12-27",
+    "rationale": "O dono pediu a 5.10.20.1 como Latest depois dos testes de BOTW e TOTK no A740 com o ELF publicado, sem esperar CTS, VVL, regressões formais, A/B de 5 rodadas e cobertura A6xx/A8xx.",
+    "waived": [
+      "cts",
+      "vvl",
+      "regressions",
+      "ab",
+      "hardware_families"
+    ]
+  }
+}
