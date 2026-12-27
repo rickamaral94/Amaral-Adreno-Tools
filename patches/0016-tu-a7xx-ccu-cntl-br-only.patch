@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amaral Adreno Tools <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 13:10:00 +0000
+Subject: [PATCH 16/16] tu/a7xx: write RB_CCU_CNTL only on the BR thread
+
+tu_init_hw programs the static registers with CP_SET_THREAD_BOTH, so the
+A7XX RB_CCU_CNTL write (0x8e07) is also executed by BV. On KGSL (Adreno
+740, Odin 2) each command buffer start then makes the kernel log a CP
+AHB bus error with CP_RL_ERROR_DETAILS_0 = 0x10008e07 (WRITE, 0x8e07),
+about ten times per frame in BOTWRecomp. The register belongs to RB,
+which only BR uses, and the BV bin preamble already leaves the other
+CCU register to BR.
+
+Emit the write between CP_SET_THREAD_BR and CP_SET_THREAD_BOTH in
+tu_init_hw and skip it in the BV bin preamble. TU_A7XX_CCU_CNTL picks
+the behaviour for an A/B: "br" (default), "both" (upstream) or "skip"
+(no write, the kernel value stays). A6XX and A8XX streams are unchanged.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index e81173974da..686c2d8ea3a 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -17,6 +17,7 @@
+ #include "common/freedreno_gpu_event.h"
+ #include "common/freedreno_lrz.h"
+ #include "common/freedreno_vrs.h"
++#include "util/os_misc.h"
+ #include "tu_autotune.h"
+ #include "tu_buffer.h"
+ #include "tu_clear_blit.h"
+@@ -2334,9 +2335,49 @@ tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
+ }
+ 
++/* Which CP threads write the A7XX RB_CCU_CNTL (TU_A7XX_CCU_CNTL):
++ *  - "br" (default): only BR.
++ *  - "both": BR and BV, as upstream does from tu_init_hw.
++ *  - "skip": neither, leaving the value the kernel programmed.
++ * On KGSL (A740, Odin 2), "both" makes the kernel log a CP AHB bus error for
++ * a write to 0x8e07 at every command buffer start. RB is BR's block, and the
++ * bin preamble already leaves the other CCU register to BR.
++ */
++enum tu_a7xx_ccu_cntl_mode {
++   TU_A7XX_CCU_CNTL_BR,
++   TU_A7XX_CCU_CNTL_BOTH,
++   TU_A7XX_CCU_CNTL_SKIP,
++};
++
++static enum tu_a7xx_ccu_cntl_mode
++tu_a7xx_ccu_cntl_mode(void)
++{
++   static int mode = -1;
++   if (mode < 0) {
++      const char *str = os_get_option("TU_A7XX_CCU_CNTL");
++      int m = TU_A7XX_CCU_CNTL_BR;
++      if (str && !strcmp(str, "both"))
++         m = TU_A7XX_CCU_CNTL_BOTH;
++      else if (str && !strcmp(str, "skip"))
++         m = TU_A7XX_CCU_CNTL_SKIP;
++      else if (str && strcmp(str, "br"))
++         mesa_logw("Unknown TU_A7XX_CCU_CNTL '%s', using br", str);
++      mode = m;
++   }
++   return (enum tu_a7xx_ccu_cntl_mode) mode;
++}
++
++/* The CP thread the static registers are emitted for. */
++enum tu_static_regs_thread {
++   TU_STATIC_REGS_BOTH,
++   TU_STATIC_REGS_BR,
++   TU_STATIC_REGS_BV,
++};
++
+ template <chip CHIP>
+ static void
+-tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
++tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs,
++                     enum tu_static_regs_thread thread)
+ {
+    const struct tu_physical_device *phys_dev = dev->physical_device;
+ 
+@@ -2356,12 +2397,25 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+       if (TU_DEBUG(NO_CONCURRENT_UNRESOLVES))
+          unresolve_mode = CONCURRENT_UNRESOLVE_MODE_DISABLED;
+ 
+-      tu_cs_emit_regs(cs, RB_CCU_CNTL(A7XX,
+-         .gmem_fast_clear_disable =
+-           !dev->physical_device->info->props.has_gmem_fast_clear,
+-         .concurrent_resolve_mode = resolve_mode,
+-         .concurrent_unresolve_mode = unresolve_mode,
+-      ));
++      const enum tu_a7xx_ccu_cntl_mode ccu_mode = tu_a7xx_ccu_cntl_mode();
++      const bool ccu_write =
++         ccu_mode == TU_A7XX_CCU_CNTL_BOTH ||
++         (ccu_mode == TU_A7XX_CCU_CNTL_BR && thread != TU_STATIC_REGS_BV);
++      const bool ccu_br_only =
++         ccu_mode == TU_A7XX_CCU_CNTL_BR && thread == TU_STATIC_REGS_BOTH;
++
++      if (ccu_write) {
++         if (ccu_br_only)
++            tu7_thread_control(cs, CP_SET_THREAD_BR);
++         tu_cs_emit_regs(cs, RB_CCU_CNTL(A7XX,
++            .gmem_fast_clear_disable =
++              !dev->physical_device->info->props.has_gmem_fast_clear,
++            .concurrent_resolve_mode = resolve_mode,
++            .concurrent_unresolve_mode = unresolve_mode,
++         ));
++         if (ccu_br_only)
++            tu7_thread_control(cs, CP_SET_THREAD_BOTH);
++      }
+    }
+ 
+    for (size_t i = 0; i < ARRAY_SIZE(phys_dev->info->magic_raw); i++) {
+@@ -2553,7 +2607,7 @@ template <chip CHIP>
+ static void
+ tu_emit_bin_preamble(struct tu_device *dev, struct tu_cs *cs, bool bv)
+ {
+-   tu6_init_static_regs<CHIP>(dev, cs);
++   tu6_init_static_regs<CHIP>(dev, cs, bv ? TU_STATIC_REGS_BV : TU_STATIC_REGS_BR);
+ 
+    if (!bv)
+       emit_rb_ccu_cntl<CHIP>(cs, dev, true);
+@@ -2670,7 +2724,8 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    cmd->state.cache.pending_flush_bits &=
+       ~(TU_CMD_FLAG_WAIT_FOR_IDLE | TU_CMD_FLAG_CACHE_INVALIDATE);
+ 
+-   tu6_init_static_regs<CHIP>(cmd->device, cs);
++   tu6_init_static_regs<CHIP>(cmd->device, cs,
++                              CHIP >= A7XX ? TU_STATIC_REGS_BOTH : TU_STATIC_REGS_BR);
+    tu_init_hw_rp<CHIP>(cs);
+ 
+    emit_rb_ccu_cntl<CHIP>(cs, cmd->device, false);

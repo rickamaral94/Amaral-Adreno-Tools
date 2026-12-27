@@ -93,29 +93,30 @@ def main():
                 ), f"{item['id']} was not apply-checked on the locked Mesa commit"
 
     a8xx_patch = read_text("patches/0002-a8xx-experimental-device-support.patch")
-    assert 'GPUId(chip_id=0x44010000, name="Adreno (TM) 810")' in a8xx_patch
-    assert 'GPUId(chip_id=0xffff44010200, name="Adreno (TM) 812")' in a8xx_patch
-    assert 'GPUId(chip_id=0x44010200, name="Adreno (TM) 812")' in a8xx_patch
-    assert ".gpu_id = 812" in a8xx_patch
-    assert ".chip_id = 0x44010200" in a8xx_patch
-    assert 'GPUId(chip_id=0x44030000, name="Adreno (TM) 825")' in a8xx_patch
-    assert "gmem_ccu_color_cache_fraction = CCUColorCacheFraction.HALF.value" in a8xx_patch
-    assert "gmem_per_ccu_color_cache_size = 128 * 1024" in a8xx_patch
-    assert "gmem_ccu_depth_cache_fraction = CCUColorCacheFraction.HALF.value" in a8xx_patch
-    assert "gmem_per_ccu_depth_cache_size = 128 * 1024" in a8xx_patch
-    assert "tile_align_w = 64" in a8xx_patch
+    # 810/812 KGSL ids and the 825 entry are upstream (Mesa 955dffdd67d and the
+    # wildcard fuse-id table); 0002 only keeps the A825 profile shipped since 5.9.x.
+    assert 'GPUId(chip_id=0xffff44030000, name="Adreno (TM) 825")' in a8xx_patch
+    assert 'GPUId(chip_id=0x44030000' not in a8xx_patch
+    assert 'GPUId(chip_id=0x44010000' not in a8xx_patch
+    assert 'GPUId(chip_id=0x44010200' not in a8xx_patch
+    assert "+            gmem_ccu_color_cache_fraction = CCUColorCacheFraction.HALF.value" in a8xx_patch
+    assert "+            gmem_per_ccu_color_cache_size = 128 * 1024" in a8xx_patch
+    assert "+            gmem_ccu_depth_cache_fraction = CCUColorCacheFraction.HALF.value" in a8xx_patch
+    assert "+            gmem_per_ccu_depth_cache_size = 128 * 1024" in a8xx_patch
+    assert "+        cs_shared_mem_size = 64 * 1024" in a8xx_patch
+    assert "+        tile_max_w = 16416" in a8xx_patch
     assert "shading_rate_matches_vk = True" not in a8xx_patch
     assert "tu_pipeline.cc" not in a8xx_patch
+    assert "freedreno_noop.c" not in a8xx_patch
     assert "is_target_gpu" not in a8xx_patch
-    assert "cs_shared_mem_size = 64 * 1024" in a8xx_patch
-    device_profile_patch = a8xx_patch.split(
-        "diff --git a/src/freedreno/drm-shim/freedreno_noop.c", 1
-    )[0]
-    assert "gmem_size =" not in device_profile_patch
-    assert "const bool is_a810" not in a8xx_patch
-    assert "const bool is_a829" not in a8xx_patch
-    assert "const bool is_a830" not in a8xx_patch
-    assert "const bool is_a840" not in a8xx_patch
+    assert "+        gmem_size =" not in a8xx_patch
+    assert "const bool is_a8" not in a8xx_patch
+
+    ccu_patch = read_text("patches/0016-tu-a7xx-ccu-cntl-br-only.patch")
+    assert "TU_A7XX_CCU_CNTL" in ccu_patch
+    assert "tu7_thread_control(cs, CP_SET_THREAD_BR)" in ccu_patch
+    assert "patches/0016-tu-a7xx-ccu-cntl-br-only.patch" in patch_manifest["standard"]
+    assert not (ROOT / "patches/0009-tu-program-state-pointer.patch").exists()
 
     oneui_patch = read_text("patches/0003-oneui-ubwc.patch")
     assert oneui_patch.count("enable_tp_ubwc_flag_hint = True") == 1

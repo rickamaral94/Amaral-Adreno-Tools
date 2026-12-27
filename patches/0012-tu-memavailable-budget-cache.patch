@@ -15,17 +15,19 @@ and 64 us on the Adreno 613 (RG 55G1) per call. Keep the last value
 for 100 ms.
 
 Origem: https://github.com/bmdhacks/armsx2-turnip (tag axfl3-011), commit 8c968a191589
-Amaral: conflito em tu_device.h resolvido à mão; a base 8e0f6be ainda não tem o campo memory_budget do upstream de 03/12, então entram só mem_available e mem_available_at.
+Amaral: conflito em tu_device.h resolvido à mão. Na base 34e5db8 os campos
+mem_available e mem_available_at entram depois de memory_budget (Mesa
+a5b7ecdf797, orçamento compartilhado entre instâncias).
 ---
  src/freedreno/vulkan/tu_device.cc | 36 ++++++++++++++++++++++++++++---
  src/freedreno/vulkan/tu_device.h  |  3 +++
  2 files changed, 36 insertions(+), 3 deletions(-)
 
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 76910e440a2..0eacdcfb064 100644
+index d735338ca9b..e0d64e874e6 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -20,6 +20,7 @@
+@@ -27,6 +27,7 @@
  #include "util/driconf.h"
  #include "util/hex.h"
  #include "util/os_misc.h"
@@ -33,7 +35,7 @@ index 76910e440a2..0eacdcfb064 100644
  #include "util/u_atomic.h"
  #include "util/u_debug.h"
  #include "util/u_process.h"
-@@ -2148,6 +2149,30 @@ tu_get_system_heap_size(struct tu_physical_device *physical_device)
+@@ -2177,6 +2178,30 @@ tu_get_system_heap_size(struct tu_physical_device *physical_device)
     return available_ram;
  }
  
@@ -64,7 +66,7 @@ index 76910e440a2..0eacdcfb064 100644
  static inline VkDeviceSize
  tu_get_budget_memory(struct tu_physical_device *physical_device, uint64_t heap_used)
  {
-@@ -2159,9 +2184,14 @@ tu_get_budget_memory(struct tu_physical_device *physical_device, uint64_t heap_u
+@@ -2188,9 +2213,14 @@ tu_get_budget_memory(struct tu_physical_device *physical_device, uint64_t heap_u
      */
     const float percent = 0.9f;
  
@@ -83,19 +85,16 @@ index 76910e440a2..0eacdcfb064 100644
  
  VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index 4b9f6e797c7..6f9ff77662b 100644
+index 0ef3a06d6df..40ce8c66173 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -193,6 +193,9 @@ struct tu_physical_device
-    uint32_t submitqueue_priority_count;
- 
+@@ -188,6 +188,9 @@ struct tu_physical_device
     struct tu_memory_heap heap;
+    /* Heap usage, shared with other instances using the same device */
+    struct vk_memory_budget *memory_budget;
 +   /* The last MemAvailable read and when (os_time_get_nano), for the budget */
 +   uint64_t mem_available;
 +   uint64_t mem_available_at;
  
     struct vk_sync_type syncobj_type;
     struct vk_sync_timeline_type timeline_type;
--- 
-2.43.0
-
