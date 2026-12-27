@@ -340,14 +340,15 @@
       "status": "testing",
       "default": true,
       "patch": "patches/0016-tu-a7xx-ccu-cntl-br-only.patch",
-      "reason": "No A7XX, tu_init_hw grava RB_CCU_CNTL (0x8e07) com CP_SET_THREAD_BOTH e o BV também executa a escrita; no KGSL do A740 isso gera um aviso de erro AHB do CP (CP_RL_ERROR_DETAILS_0 = 0x10008e07) a cada início de command buffer. A escrita passa a sair só no BR, e o preâmbulo de bin do BV deixa de fazê-la. TU_A7XX_CCU_CNTL=br|both|skip separa os braços do A/B.",
+      "reason": "No A7XX, os registradores estáticos são gravados com CP_SET_THREAD_BOTH em tu_init_hw e de novo no preâmbulo de bin do BV, então o BV também executava as escritas nos registradores não-contexto do RB (0x8e00–0x8fff): RB_CCU_CNTL e os magic RB_RBP_CNTL, RB_DBG_ECO_CNTL, RB_CCU_DBG_ECO_CNTL e RB_UNKNOWN_8E79. No KGSL do A740 cada uma vira um aviso de erro AHB do CP. Desde a 5.10.20.2 essas escritas vão dentro de CP_COND_REG_EXEC(THREAD_MODE | BR), como o upstream já faz com RB_UNKNOWN_8E09. TU_A7XX_CCU_CNTL=br|both|skip separa os braços do A/B.",
       "source": "Amaral (claude), a partir dos logs de kernel do BOTWRecomp no A740 (Botwnspxci PR #3)",
       "license_review": "compatible-mit",
       "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
-        "docs/releases/mesa-27.0.0-devel-v5.10.20.1.md"
+        "docs/releases/mesa-27.0.0-devel-v5.10.20.1.md",
+        "docs/releases/mesa-27.0.0-devel-v5.10.20.2.md"
       ],
-      "evidence_scope": "Host (drm-shim, FD740): cffdump mostra uma escrita entre SET_THREAD_BR e SET_THREAD_BOTH no init, uma no preâmbulo BR e nenhuma no preâmbulo BV; both reproduz as 3 escritas do upstream e skip nenhuma. Not-run: hardware, CTS, VVL."
+      "evidence_scope": "5.10.20.1 (só RB_CCU_CNTL no BR), Odin 2 a 680 MHz no BOTW: o aviso 0x10008e07 some, mas aparece 0x10008e01 (RB_RBP_CNTL) a ~340/s; FPS 50,4/50,6/50,5/49,8 contra 49,3/49,5/49,2 na 5.9.19.2, ganho que vem quase todo da base. 5.10.20.2, host (drm-shim, FD740): no stream gravado com br, toda escrita em 0x8e00–0x8fff fora do BR está dentro de COND_REG_EXEC BR; both reproduz o upstream (só 0x8e09 protegido). drawtest passa em FD630–830 nos três modos. Not-run: hardware, CTS, VVL."
     }
   ]
 }

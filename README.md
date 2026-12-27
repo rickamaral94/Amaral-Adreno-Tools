@@ -9,15 +9,16 @@ permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 
 ## Candidata atual
 
-**5.10.20.1** (pré-release): Mesa `27.0.0-devel`, commit
-`34e5db8952f1ab54c9559cb9c8580ab6acd25218` (main de 27/12/2026), headers Vulkan `1.4.370`.
-- Base Mesa nova: entre outros, a correção ir3 das constantes de VS no A740 (QCTDD11168486) e o clear genérico no A7XX.
-- Novo `0016`: no A7XX, `RB_CCU_CNTL` passa a ser gravado só pelo BR. Isso acaba com os avisos de erro AHB do CP no
-  KGSL do A740. `TU_A7XX_CCU_CNTL=both` restaura o comportamento antigo para A/B.
-- `0009` saiu da série (já está no upstream). O `0002` ficou só com o perfil do A825.
+**5.10.20.2** (pré-release): Mesa `27.0.0-devel`, commit
+`34e5db8952f1ab54c9559cb9c8580ab6acd25218` (main de 27/12/2026), headers Vulkan `1.4.370`. É a mesma base da 5.10.20.1.
+- `0016` ampliado: no A7XX, todas as escritas não-contexto do RB (`0x8e00`–`0x8fff`) passam a sair só no BR, por
+  `CP_COND_REG_EXEC`. Isso cobre `RB_CCU_CNTL`, `RB_RBP_CNTL` e os demais magic regs do RB, que geravam os avisos AHB
+  no KGSL do A740. Para A/B, `TU_A7XX_CCU_CNTL=both` volta ao comportamento do upstream.
+- Base Mesa nova desde a 5.10.20.1: entre outros, a correção ir3 das constantes de VS no A740 e o clear genérico no
+  A7XX. O `0009` saiu (já está no upstream), e o `0002` ficou só com o perfil do A825.
 
-Hardware, CTS e VVL: not-run. A Latest continua sendo a 5.9.19.2. Veja as
-[notas](docs/releases/mesa-27.0.0-devel-v5.10.20.1.md).
+Hardware, CTS e VVL: not-run. A Latest é a 5.10.20.1. Veja as
+[notas](docs/releases/mesa-27.0.0-devel-v5.10.20.2.md).
 
 Os defaults de GCM, suballocadores e regras BOTW/TOTK voltam ao upstream.
 As extensões Amaral de profundidade não são expostas sem qualificação do caminho

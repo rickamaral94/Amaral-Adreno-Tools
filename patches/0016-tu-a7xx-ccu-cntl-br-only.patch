@@ -1,25 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Amaral Adreno Tools <noreply@anthropic.com>
-Date: Sun, 27 Dec 2026 13:10:00 +0000
-Subject: [PATCH 16/16] tu/a7xx: write RB_CCU_CNTL only on the BR thread
+Date: Sun, 27 Dec 2026 15:00:00 +0000
+Subject: [PATCH 16/16] tu/a7xx: write the RB non-context registers only on BR
 
-tu_init_hw programs the static registers with CP_SET_THREAD_BOTH, so the
-A7XX RB_CCU_CNTL write (0x8e07) is also executed by BV. On KGSL (Adreno
-740, Odin 2) each command buffer start then makes the kernel log a CP
-AHB bus error with CP_RL_ERROR_DETAILS_0 = 0x10008e07 (WRITE, 0x8e07),
-about ten times per frame in BOTWRecomp. The register belongs to RB,
-which only BR uses, and the BV bin preamble already leaves the other
-CCU register to BR.
+tu_init_hw programs the static registers with CP_SET_THREAD_BOTH, and the
+BV bin preamble programs them again, so BV also executed the writes to
+the RB non-context registers (0x8e00-0x8fff): RB_CCU_CNTL and the magic
+RB_RBP_CNTL, RB_DBG_ECO_CNTL, RB_CCU_DBG_ECO_CNTL and RB_UNKNOWN_8E79.
+RB is a BR-only block. On KGSL (Adreno 740, Odin 2) each of those writes
+makes the kernel log a CP AHB bus error (CP_RL_ERROR_DETAILS_0 =
+0x10008e07, and 0x10008e01 once RB_CCU_CNTL alone was moved), hundreds
+of times per second in BOTWRecomp.
 
-Emit the write between CP_SET_THREAD_BR and CP_SET_THREAD_BOTH in
-tu_init_hw and skip it in the BV bin preamble. TU_A7XX_CCU_CNTL picks
-the behaviour for an A/B: "br" (default), "both" (upstream) or "skip"
-(no write, the kernel value stays). A6XX and A8XX streams are unchanged.
+Put them under CP_COND_REG_EXEC(THREAD_MODE | BR), as upstream already
+does for RB_UNKNOWN_8E09, so BV skips them in both streams.
+TU_A7XX_CCU_CNTL picks the arm for an A/B: "br" (default), "both"
+(upstream) or "skip" (RB_CCU_CNTL not written; the rest stays on BR).
+A6XX and A8XX streams are unchanged.
 
 Generated-by: LLM
 ---
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index e81173974da..686c2d8ea3a 100644
+index e81173974da..bcb24233366 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
 @@ -17,6 +17,7 @@
@@ -30,17 +32,24 @@ index e81173974da..686c2d8ea3a 100644
  #include "tu_autotune.h"
  #include "tu_buffer.h"
  #include "tu_clear_blit.h"
-@@ -2334,9 +2335,49 @@ tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+@@ -2334,6 +2335,51 @@ tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
     cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
  }
  
-+/* Which CP threads write the A7XX RB_CCU_CNTL (TU_A7XX_CCU_CNTL):
-+ *  - "br" (default): only BR.
-+ *  - "both": BR and BV, as upstream does from tu_init_hw.
-+ *  - "skip": neither, leaving the value the kernel programmed.
-+ * On KGSL (A740, Odin 2), "both" makes the kernel log a CP AHB bus error for
-+ * a write to 0x8e07 at every command buffer start. RB is BR's block, and the
-+ * bin preamble already leaves the other CCU register to BR.
++/* RB is a BR-only block on A7XX. The static registers are emitted with
++ * CP_SET_THREAD_BOTH from tu_init_hw and again in the BV bin preamble, so BV
++ * also executed the writes to the RB non-context registers (0x8e00-0x8fff):
++ * RB_CCU_CNTL and the magic RB_*_ECO/RBP registers. On KGSL (Adreno 740,
++ * Odin 2) every such write makes the kernel log a CP AHB bus error
++ * (CP_RL_ERROR_DETAILS_0 = 0x10008e07, then 0x10008e01 once RB_CCU_CNTL is
++ * fixed). Put them under CP_COND_REG_EXEC(THREAD_MODE | BR), as upstream
++ * already does for RB_UNKNOWN_8E09, so only BR executes them.
++ *
++ * TU_A7XX_CCU_CNTL selects the arm for an A/B:
++ *  - "br" (default): RB non-context writes on BR only.
++ *  - "both": BR and BV, as upstream.
++ *  - "skip": RB_CCU_CNTL is not written (the kernel value stays); the other
++ *    RB non-context registers stay on BR only.
 + */
 +enum tu_a7xx_ccu_cntl_mode {
 +   TU_A7XX_CCU_CNTL_BR,
@@ -66,22 +75,16 @@ index e81173974da..686c2d8ea3a 100644
 +   return (enum tu_a7xx_ccu_cntl_mode) mode;
 +}
 +
-+/* The CP thread the static registers are emitted for. */
-+enum tu_static_regs_thread {
-+   TU_STATIC_REGS_BOTH,
-+   TU_STATIC_REGS_BR,
-+   TU_STATIC_REGS_BV,
-+};
++static inline bool
++tu_a7xx_is_rb_nonctx_reg(uint32_t reg)
++{
++   return reg >= 0x8e00 && reg < 0x9000;
++}
 +
  template <chip CHIP>
  static void
--tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
-+tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs,
-+                     enum tu_static_regs_thread thread)
- {
-    const struct tu_physical_device *phys_dev = dev->physical_device;
- 
-@@ -2356,12 +2397,25 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+@@ -2356,12 +2402,20 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
        if (TU_DEBUG(NO_CONCURRENT_UNRESOLVES))
           unresolve_mode = CONCURRENT_UNRESOLVE_MODE_DISABLED;
  
@@ -92,43 +95,35 @@ index e81173974da..686c2d8ea3a 100644
 -         .concurrent_unresolve_mode = unresolve_mode,
 -      ));
 +      const enum tu_a7xx_ccu_cntl_mode ccu_mode = tu_a7xx_ccu_cntl_mode();
-+      const bool ccu_write =
-+         ccu_mode == TU_A7XX_CCU_CNTL_BOTH ||
-+         (ccu_mode == TU_A7XX_CCU_CNTL_BR && thread != TU_STATIC_REGS_BV);
-+      const bool ccu_br_only =
-+         ccu_mode == TU_A7XX_CCU_CNTL_BR && thread == TU_STATIC_REGS_BOTH;
-+
-+      if (ccu_write) {
-+         if (ccu_br_only)
-+            tu7_thread_control(cs, CP_SET_THREAD_BR);
++      if (ccu_mode != TU_A7XX_CCU_CNTL_SKIP) {
++         if (ccu_mode == TU_A7XX_CCU_CNTL_BR)
++            tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(THREAD_MODE) |
++                                   CP_COND_REG_EXEC_0_BR);
 +         tu_cs_emit_regs(cs, RB_CCU_CNTL(A7XX,
 +            .gmem_fast_clear_disable =
 +              !dev->physical_device->info->props.has_gmem_fast_clear,
 +            .concurrent_resolve_mode = resolve_mode,
 +            .concurrent_unresolve_mode = unresolve_mode,
 +         ));
-+         if (ccu_br_only)
-+            tu7_thread_control(cs, CP_SET_THREAD_BOTH);
++         if (ccu_mode == TU_A7XX_CCU_CNTL_BR)
++            tu_cond_exec_end(cs);
 +      }
     }
  
     for (size_t i = 0; i < ARRAY_SIZE(phys_dev->info->magic_raw); i++) {
-@@ -2553,7 +2607,7 @@ template <chip CHIP>
- static void
- tu_emit_bin_preamble(struct tu_device *dev, struct tu_cs *cs, bool bv)
- {
--   tu6_init_static_regs<CHIP>(dev, cs);
-+   tu6_init_static_regs<CHIP>(dev, cs, bv ? TU_STATIC_REGS_BV : TU_STATIC_REGS_BR);
+@@ -2396,7 +2450,15 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+             break;
+       }
  
-    if (!bv)
-       emit_rb_ccu_cntl<CHIP>(cs, dev, true);
-@@ -2670,7 +2724,8 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
-    cmd->state.cache.pending_flush_bits &=
-       ~(TU_CMD_FLAG_WAIT_FOR_IDLE | TU_CMD_FLAG_CACHE_INVALIDATE);
++      const bool rb_br_only = CHIP == A7XX &&
++         tu_a7xx_is_rb_nonctx_reg(magic_reg.reg) &&
++         tu_a7xx_ccu_cntl_mode() != TU_A7XX_CCU_CNTL_BOTH;
++      if (rb_br_only)
++         tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(THREAD_MODE) |
++                                CP_COND_REG_EXEC_0_BR);
+       tu_cs_emit_write_reg(cs, magic_reg.reg, value);
++      if (rb_br_only)
++         tu_cond_exec_end(cs);
+    }
  
--   tu6_init_static_regs<CHIP>(cmd->device, cs);
-+   tu6_init_static_regs<CHIP>(cmd->device, cs,
-+                              CHIP >= A7XX ? TU_STATIC_REGS_BOTH : TU_STATIC_REGS_BR);
-    tu_init_hw_rp<CHIP>(cs);
- 
-    emit_rb_ccu_cntl<CHIP>(cs, cmd->device, false);
+    if (dev->physical_device->info->props.has_attachment_shading_rate) {

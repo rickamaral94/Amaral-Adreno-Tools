@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "amaral_revision": "5.10.20.1",
+  "amaral_revision": "5.10.20.2",
   "mesa": {
     "repository": "https://gitlab.freedesktop.org/mesa/mesa.git",
     "branch": "main",
