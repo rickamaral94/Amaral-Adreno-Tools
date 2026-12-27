@@ -2,7 +2,7 @@
 
 ## Classificação
 
-**Pré-release para A/B.**
+**Latest estável.**
 
 ## Base rastreável
 
@@ -169,6 +169,30 @@ rodada, com 20 medições por rodada.
 - No TOTK também os avisos vão a zero. O FPS fica igual, dentro do ruído.
 - Imagem e saves sem diferença.
 - Não testado: áreas abertas do TOTK, `both` no TOTK, Eden, Cemu, ARMSX2 e a variante OneUI.
+
+## Hashes publicados
+
+A build de publicação foi o run 52152685087, com dupla build reproduzível. Estes hashes valem sobre os da build local:
+
+- Standard: ZIP `5ce2459841f9acff35f46d87ed7834889a3305fb8c1249519456cb305fb55147`, ELF
+  `76e8b02f03f86af507e9994b51e967b065609a4494fdc7749691349969f02737`, build-id
+  `30ef4ffac890f7a1a4c94d125847c603cefbcf0c`.
+- OneUI: ZIP `63caca4d966c05c548510b64e2a6069c0046f1f1dbd779726e3e6d2b342815b3`, ELF
+  `c211ae02d87ddc3746762d5085602ca99f9269f60cbd0be1813fd1e486c765ab`, build-id
+  `83992a3e29edac41488fc3de0c8de650cda65b40`.
+
+## Promoção por exceção do dono
+
+Em 27/12/2026 o Rick pediu a 5.10.20.2 como Latest, no lugar da 5.10.20.1, depois dos testes de BOTW e TOTK acima
+([relato](../tests/2026-12-27-v5.10.20.2-owner-botw-totk.md)).
+
+A promoção usou a exceção do dono do `promotion_gate`, registrada em `evidence/qualifications/5.10.20.2.json`.
+
+- **Dispensados, e registrados como not-run:** CTS, VVL, regressões formais, A/B de 5 rodadas e cobertura A6xx/A8xx.
+- **Cumpridos:**
+  - identidade exata dos artefatos publicados;
+  - CI e dupla build reproduzível;
+  - hardware A7xx, com o próprio ELF publicado.
 
 ## Pedido 3: outros cortes de tempo de GPU em 1600x900
 
