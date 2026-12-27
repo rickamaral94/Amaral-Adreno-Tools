@@ -9,16 +9,15 @@ permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 
 ## Candidata atual
 
-**5.9.19.2** (pré-release): mesma Mesa da Latest, `27.0.0-devel`, commit
-`8e0f6be8759fa657e80f6cade416970097df1c81` (main de 18/11/2026), headers Vulkan `1.4.368`.
-Acrescenta cinco patches do Turnip do ARMSX2 (`0011`–`0015`) que cortam trabalho do driver sem mudar a imagem:
-- reaproveita a memória dos command buffers grandes;
-- guarda por 100 ms o orçamento de memória;
-- deixa mais barata a troca de pipeline;
-- adianta o teste de profundidade em sysmem para shaders que escrevem profundidade com direção segura.
+**5.10.20.1** (pré-release): Mesa `27.0.0-devel`, commit
+`34e5db8952f1ab54c9559cb9c8580ab6acd25218` (main de 27/12/2026), headers Vulkan `1.4.370`.
+- Base Mesa nova: entre outros, a correção ir3 das constantes de VS no A740 (QCTDD11168486) e o clear genérico no A7XX.
+- Novo `0016`: no A7XX, `RB_CCU_CNTL` passa a ser gravado só pelo BR. Isso acaba com os avisos de erro AHB do CP no
+  KGSL do A740. `TU_A7XX_CCU_CNTL=both` restaura o comportamento antigo para A/B.
+- `0009` saiu da série (já está no upstream). O `0002` ficou só com o perfil do A825.
 
-Hardware, CTS e VVL: not-run. A Latest continua sendo a 5.9.19.1. Veja as
-[notas](docs/releases/mesa-27.0.0-devel-v5.9.19.2.md).
+Hardware, CTS e VVL: not-run. A Latest continua sendo a 5.9.19.2. Veja as
+[notas](docs/releases/mesa-27.0.0-devel-v5.10.20.1.md).
 
 Os defaults de GCM, suballocadores e regras BOTW/TOTK voltam ao upstream.
 As extensões Amaral de profundidade não são expostas sem qualificação do caminho

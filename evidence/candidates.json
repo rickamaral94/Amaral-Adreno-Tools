@@ -10,7 +10,7 @@
       "reason": "Compatibiliza os tipos de native_handle do Mesa com o NDK r29; não altera a política de execução do Turnip.",
       "source": "Repositórios Amaral 6xx/7xx/8xx",
       "license_review": "compatible",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81"
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218"
     },
     {
       "id": "force-gmem-or-sysmem-global",
@@ -48,10 +48,10 @@
       "status": "testing",
       "default": true,
       "patch": "patches/0002-a8xx-experimental-device-support.patch",
-      "reason": "Adiciona o alias KGSL 0x44010000 ao perfil A810 já upstream e reconhece a A812 pelos IDs 0xffff44010200 e 0x44010200. A A812 reutiliza deliberadamente o perfil conservador A810 do Mesa fixado; não importa gmem_size para GPUProps, caches comunitários, UBWC global nem aumento de shared memory.",
+      "reason": "Adiciona o alias KGSL 0x44010000 ao perfil A810 já upstream e reconhece a A812 pelos IDs 0xffff44010200 e 0x44010200. A A812 reutiliza deliberadamente o perfil conservador A810 do Mesa fixado; não importa gmem_size para GPUProps, caches comunitários, UBWC global nem aumento de shared memory. Desde a 5.10.20.1 os IDs KGSL do 810 e do 812 vêm do upstream (entradas 0xffff… com fuse-id curinga); o 0002 só mantém o perfil do A825.",
       "source": "Mesa A810 upstream + whitebelyash/mesa-unified turnip/gen8 V32",
       "license_review": "compatible",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "https://github.com/whitebelyash/mesa-unified/commit/9c7e022677dfa3abb356c2b6732cbd2e25783d01",
         "https://github.com/whitebelyash/AdrenoToolsDrivers/releases/tag/tu_v32"
@@ -64,10 +64,10 @@
       "status": "testing",
       "default": true,
       "patch": "patches/0002-a8xx-experimental-device-support.patch",
-      "reason": "Adiciona o ID KGSL e o perfil A825 refinado após evidência comunitária em hardware real nos modos GMEM e SYSMEM: color/depth cache GMEM em HALF/128 KiB, tile 64x32, shared memory de 64 KiB e offsets VPC preservados, sem forçar o modo de memória.",
+      "reason": "Adiciona o ID KGSL e o perfil A825 refinado após evidência comunitária em hardware real nos modos GMEM e SYSMEM: color/depth cache GMEM em HALF/128 KiB, tile 64x32, shared memory de 64 KiB e offsets VPC preservados, sem forçar o modo de memória. Na 5.10.20.1 o upstream já traz o A825 (Mesa 955dffdd67d); o 0002 passa a alterar essa entrada para manter o perfil distribuído desde a 5.9.x (CCU HALF/128 KiB, shared memory de 64 KiB, tile_max_w 16416, VPC GMEM).",
       "source": "Mesa A830 gen1 + whitebelyash/mesa-unified + DiskDVD/A8XX-Y; propriedades revisadas e isoladas para A825",
       "license_review": "compatible",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "https://github.com/rickamaral94/Amaral-Driver-Lab/issues/37",
         "https://github.com/rickamaral94/Amaral-Driver-Lab/issues/38",
@@ -86,7 +86,7 @@
       "reason": "Gera uma variante separada que ativa TP_UBWC_FLAG_HINT somente nas duas entradas KGSL da FD740, sem afetar o ID legado ou a Adreno X1-85.",
       "source": "Mesa 3D e builds comunitários OneUI",
       "license_review": "compatible",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81"
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218"
     },
     {
       "id": "depth-extensions",
@@ -154,7 +154,7 @@
       "reason": "Quatro correções externas de lifetime e tratamento de erro preservadas: cleanup de pipeline/OOM, binding com memória nula, contadores derivados e variantes de shader. A correção KGSL de profiling foi substituída pela MR upstream 44838. Sem tuning global.",
       "source": "whitebelyash/mesa-unified PR #12; commits individuais revisados contra o Mesa fixado",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "https://github.com/whitebelyash/mesa-unified/pull/12"
       ],
@@ -223,18 +223,17 @@
       "reason": "Remove regra upstream de identificação AMD em mgs4.exe.",
       "source": "Mesa 3D upstream com exclusão Amaral",
       "license_review": "compatible",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81"
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218"
     },
     {
       "id": "tu-program-state-pointer",
       "kind": "performance-cpu",
-      "status": "testing",
+      "status": "upstream",
       "default": true,
-      "patch": "patches/0009-tu-program-state-pointer.patch",
-      "reason": "tu_CmdBindPipeline deixa de copiar tu_program_state (~10 KB) a cada bind gráfico e passa a apontar para o estado do pipeline vinculado. Rebase para a 5.9.18.1: o bind de descriptor set lê uses_bindless_base_addrs (Mesa 88b01a7c269); ponteiro nulo antes de qualquer pipeline vale como \"não usa\".",
-      "source": "Amaral (claude), revisado por chatgpt em T-botwrecomp-a740 (4b6b)",
+      "reason": "tu_CmdBindPipeline deixa de copiar tu_program_state (~10 KB) a cada bind gráfico e passa a apontar para o estado do pipeline vinculado. Rebase para a 5.9.18.1: o bind de descriptor set lê uses_bindless_base_addrs (Mesa 88b01a7c269); ponteiro nulo antes de qualquer pipeline vale como \"não usa\". Desde a 5.10.20.1 vem do upstream: Mesa 2cf3bd78b8d \"tu: Point to tu_program_state instead of copying it\" (MR 46775), com a mesma lógica; o patch 0009 saiu da série.",
+      "source": "Amaral (claude), revisado por chatgpt em T-botwrecomp-a740 (4b6b); upstream: Mesa MR 46775 / 2cf3bd78b8d",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "docs/audits/2026-10-31-botw-a740/README.md"
       ],
@@ -249,7 +248,7 @@
       "reason": "Com VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS, o Turnip pula a busca no cache, mas depois insere o shader compilado no pipeline cache. Se já existe um objeto igual (ex.: importado do cache do app), a inserção devolve o antigo, sem IR, e a captura só expõe \"NIR from SPIRV\". O patch mantém o próprio objeto quando há captura (gráfico e compute). Pipelines sem a flag seguem exatamente o mesmo código.",
       "source": "Amaral (claude), a partir do caso Gtavport de 15/11",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "docs/audits/2026-11-14-gtav-hdr-autotune.md"
       ],
@@ -264,7 +263,7 @@
       "reason": "tu_cs_reset() devolvia todos os BOs de um stream, menos o último. Um command buffer acima de 4 MiB realocava os BOs e pagava page faults a cada gravação. O patch guarda os BOs que podem ser reaproveitados e libera os que 128 gravações seguidas não usam.",
       "source": "bmdhacks/armsx2-turnip 5f28b1d723b (axfl3-011)",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "docs/research/armsx2-turnip-triagem.md",
         "tools/research/lab-tests/armsx2-port/README.md"
@@ -280,7 +279,7 @@
       "reason": "VK_EXT_memory_budget relia /proc/meminfo a cada consulta (64 a 88 µs). O valor passa a ser guardado por 100 ms.",
       "source": "bmdhacks/armsx2-turnip 8c968a19158 (axfl3-011), com conflito de tu_device.h resolvido à mão",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "docs/research/armsx2-turnip-triagem.md",
         "tools/research/lab-tests/armsx2-port/README.md"
@@ -296,7 +295,7 @@
       "reason": "vk_dynamic_graphics_state_copy pula os grupos de rasterização e de stencil quando os bytes já são iguais no destino. O resultado é o mesmo, bit a bit, incluindo os bits de dirty.",
       "source": "bmdhacks/armsx2-turnip bc093ad2020 (axfl3-011)",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "docs/research/armsx2-turnip-triagem.md",
         "tools/research/lab-tests/armsx2-port/README.md"
@@ -312,7 +311,7 @@
       "reason": "Estende o skip aos escalares de viewport, aos retângulos de descarte, ao FSR, aos escalares de multisample e ao mapa de input attachments, com NaN excluído.",
       "source": "bmdhacks/armsx2-turnip 548e08fdd51 (axfl3-011), aplicado com merge de 3 vias",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "docs/research/armsx2-turnip-triagem.md",
         "tools/research/lab-tests/armsx2-port/README.md"
@@ -328,12 +327,27 @@
       "reason": "Um shader que escreve gl_FragDepth com direção declarada segura para o compare op usa EARLY_Z_LATE_Z também sem LRZ (sysmem). Antes usava LATE_Z. Mesmo modo e mesma regra que o Turnip já aplicava com LRZ.",
       "source": "bmdhacks/armsx2-turnip 008abe3382b (axfl3-011)",
       "license_review": "compatible-mit",
-      "patch_apply_verified_on_mesa": "8e0f6be8759fa657e80f6cade416970097df1c81",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
       "evidence": [
         "docs/research/armsx2-turnip-triagem.md",
         "tools/research/lab-tests/armsx2-port/README.md"
       ],
       "evidence_scope": "Host drm-shim FD740, z_mode lido em 16 combinações. Com LRZ, igual à 5.9.19.1. Sem LRZ, EARLY_Z_LATE_Z só nas direções seguras; any e as inseguras continuam em LATE_Z. Not-run: hardware, CTS (testes de gl_FragDepth depth_*), VVL."
+    },
+    {
+      "id": "a7xx-ccu-cntl-br-only",
+      "kind": "correctness-kgsl",
+      "status": "testing",
+      "default": true,
+      "patch": "patches/0016-tu-a7xx-ccu-cntl-br-only.patch",
+      "reason": "No A7XX, tu_init_hw grava RB_CCU_CNTL (0x8e07) com CP_SET_THREAD_BOTH e o BV também executa a escrita; no KGSL do A740 isso gera um aviso de erro AHB do CP (CP_RL_ERROR_DETAILS_0 = 0x10008e07) a cada início de command buffer. A escrita passa a sair só no BR, e o preâmbulo de bin do BV deixa de fazê-la. TU_A7XX_CCU_CNTL=br|both|skip separa os braços do A/B.",
+      "source": "Amaral (claude), a partir dos logs de kernel do BOTWRecomp no A740 (Botwnspxci PR #3)",
+      "license_review": "compatible-mit",
+      "patch_apply_verified_on_mesa": "34e5db8952f1ab54c9559cb9c8580ab6acd25218",
+      "evidence": [
+        "docs/releases/mesa-27.0.0-devel-v5.10.20.1.md"
+      ],
+      "evidence_scope": "Host (drm-shim, FD740): cffdump mostra uma escrita entre SET_THREAD_BR e SET_THREAD_BOTH no init, uma no preâmbulo BR e nenhuma no preâmbulo BV; both reproduz as 3 escritas do upstream e skip nenhuma. Not-run: hardware, CTS, VVL."
     }
   ]
 }
