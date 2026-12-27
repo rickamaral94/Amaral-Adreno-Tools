@@ -132,6 +132,68 @@ O `0015` (EARLY_Z_LATE_Z sem LRZ) continua compatível com o `456a0eea083`, que 
     publicados.
 - Not-run: hardware, CTS, VVL.
 
+## Teste de campo (27/12/2026, Odin 2 Portal, A740, ELF publicado da Standard `76e8b02f…`)
+
+Valhalla testou no BOTW: Grande Platô, Link parado, 680 MHz, GPU a 99%. O jogo foi reiniciado a cada rodada, e o ELF
+foi conferido no log do jogo.
+
+| Rodada | Driver | FPS real (média de 6 leituras) | Avisos AHB em ~20 s |
+| --- | --- | --- | --- |
+| 1 | 5.10.20.1 | 50,3 | 6659 (`0x10008e01`) |
+| 2 | 5.10.20.2 `br` | 50,2 | 0 |
+| 3 | 5.10.20.2 `both` | 50,0 | 6648 (`0x10008e07`) |
+| 4 | 5.10.20.2 `br` | 50,6 | 0 |
+| 5 | 5.10.20.2 `both` | 51,0 | 6869 (`0x10008e07`) |
+| 6 | 5.10.20.1 | 50,7 | 6761 (`0x10008e01`) |
+
+- **AHB:** com `br`, os avisos vão a zero, e nenhum endereço novo aparece. Com `both`, voltam a ~330/s. A contagem
+  inclui as linhas "callbacks suppressed".
+- **FPS:** sem diferença entre as versões, dentro da variação entre rodadas.
+- **Passes:**
+  - `6 color 1600x900`: 8,1–8,3 ms em todos os braços.
+  - `8 color 1600x900`: ~1,5 ms em todos os braços.
+- **Leitura:** o `0016` é uma correção de higiene. O BV deixa de tentar gravar registradores do RB, e o kernel deixa de
+  tratar e registrar ~330 erros por segundo. Não é um ganho de FPS.
+- Imagem e saves sem diferença.
+
+**TOTK** (mesmo dia e aparelho, mesmo ELF): caverna, Link parado, GPU limitada a 475 MHz. O jogo foi reiniciado a cada
+rodada, com 20 medições por rodada.
+
+| Rodada | Driver | FPS médio | Mediana | Avisos AHB em ~98 s |
+| --- | --- | --- | --- | --- |
+| 1 | 5.10.20.1 | 50,3 | 50,0 | 34203 (`0x10008e01`) |
+| 2 | 5.10.20.2 | 50,4 | 50,2 | 0 |
+| 3 | 5.10.20.1 | 50,1 | 49,9 | 34693 (`0x10008e01`) |
+| 4 | 5.10.20.2 | 50,5 | 50,6 | 0 |
+
+- No TOTK também os avisos vão a zero. O FPS fica igual, dentro do ruído.
+- Imagem e saves sem diferença.
+- Não testado: áreas abertas do TOTK, `both` no TOTK, Eden, Cemu, ARMSX2 e a variante OneUI.
+
+## Hashes publicados
+
+A build de publicação foi o run 52152685087, com dupla build reproduzível. Estes hashes valem sobre os da build local:
+
+- Standard: ZIP `5ce2459841f9acff35f46d87ed7834889a3305fb8c1249519456cb305fb55147`, ELF
+  `76e8b02f03f86af507e9994b51e967b065609a4494fdc7749691349969f02737`, build-id
+  `30ef4ffac890f7a1a4c94d125847c603cefbcf0c`.
+- OneUI: ZIP `63caca4d966c05c548510b64e2a6069c0046f1f1dbd779726e3e6d2b342815b3`, ELF
+  `c211ae02d87ddc3746762d5085602ca99f9269f60cbd0be1813fd1e486c765ab`, build-id
+  `83992a3e29edac41488fc3de0c8de650cda65b40`.
+
+## Promoção por exceção do dono
+
+Em 27/12/2026 o Rick pediu a 5.10.20.2 como Latest, no lugar da 5.10.20.1, depois dos testes de BOTW e TOTK acima
+([relato](../tests/2026-12-27-v5.10.20.2-owner-botw-totk.md)).
+
+A promoção usou a exceção do dono do `promotion_gate`, registrada em `evidence/qualifications/5.10.20.2.json`.
+
+- **Dispensados, e registrados como not-run:** CTS, VVL, regressões formais, A/B de 5 rodadas e cobertura A6xx/A8xx.
+- **Cumpridos:**
+  - identidade exata dos artefatos publicados;
+  - CI e dupla build reproduzível;
+  - hardware A7xx, com o próprio ELF publicado.
+
 ## Pedido 3: outros cortes de tempo de GPU em 1600x900
 
 Nesta candidata, o único corte novo de tempo de GPU é o `0016`. Cada erro AHB interrompe o CP, e o kernel registra o
