@@ -132,6 +132,31 @@ O `0015` (EARLY_Z_LATE_Z sem LRZ) continua compatível com o `456a0eea083`, que 
     publicados.
 - Not-run: hardware, CTS, VVL.
 
+## Teste de campo (27/12/2026, Odin 2 Portal, A740, ELF publicado da Standard `76e8b02f…`)
+
+Valhalla testou no BOTW: Grande Platô, Link parado, 680 MHz, GPU a 99%. O jogo foi reiniciado a cada rodada, e o ELF
+foi conferido no log do jogo.
+
+| Rodada | Driver | FPS real (média de 6 leituras) | Avisos AHB em ~20 s |
+| --- | --- | --- | --- |
+| 1 | 5.10.20.1 | 50,3 | 6659 (`0x10008e01`) |
+| 2 | 5.10.20.2 `br` | 50,2 | 0 |
+| 3 | 5.10.20.2 `both` | 50,0 | 6648 (`0x10008e07`) |
+| 4 | 5.10.20.2 `br` | 50,6 | 0 |
+| 5 | 5.10.20.2 `both` | 51,0 | 6869 (`0x10008e07`) |
+| 6 | 5.10.20.1 | 50,7 | 6761 (`0x10008e01`) |
+
+- **AHB:** com `br`, os avisos vão a zero, e nenhum endereço novo aparece. Com `both`, voltam a ~330/s. A contagem
+  inclui as linhas "callbacks suppressed".
+- **FPS:** sem diferença entre as versões, dentro da variação entre rodadas.
+- **Passes:**
+  - `6 color 1600x900`: 8,1–8,3 ms em todos os braços.
+  - `8 color 1600x900`: ~1,5 ms em todos os braços.
+- **Leitura:** o `0016` é uma correção de higiene. O BV deixa de tentar gravar registradores do RB, e o kernel deixa de
+  tratar e registrar ~330 erros por segundo. Não é um ganho de FPS.
+- Imagem e saves sem diferença.
+- Não testado: TOTK, Eden, Cemu, ARMSX2 e a variante OneUI.
+
 ## Pedido 3: outros cortes de tempo de GPU em 1600x900
 
 Nesta candidata, o único corte novo de tempo de GPU é o `0016`. Cada erro AHB interrompe o CP, e o kernel registra o
