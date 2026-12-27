@@ -155,7 +155,20 @@ foi conferido no log do jogo.
 - **Leitura:** o `0016` é uma correção de higiene. O BV deixa de tentar gravar registradores do RB, e o kernel deixa de
   tratar e registrar ~330 erros por segundo. Não é um ganho de FPS.
 - Imagem e saves sem diferença.
-- Não testado: TOTK, Eden, Cemu, ARMSX2 e a variante OneUI.
+
+**TOTK** (mesmo dia e aparelho, mesmo ELF): caverna, Link parado, GPU limitada a 475 MHz. O jogo foi reiniciado a cada
+rodada, com 20 medições por rodada.
+
+| Rodada | Driver | FPS médio | Mediana | Avisos AHB em ~98 s |
+| --- | --- | --- | --- | --- |
+| 1 | 5.10.20.1 | 50,3 | 50,0 | 34203 (`0x10008e01`) |
+| 2 | 5.10.20.2 | 50,4 | 50,2 | 0 |
+| 3 | 5.10.20.1 | 50,1 | 49,9 | 34693 (`0x10008e01`) |
+| 4 | 5.10.20.2 | 50,5 | 50,6 | 0 |
+
+- No TOTK também os avisos vão a zero. O FPS fica igual, dentro do ruído.
+- Imagem e saves sem diferença.
+- Não testado: áreas abertas do TOTK, `both` no TOTK, Eden, Cemu, ARMSX2 e a variante OneUI.
 
 ## Pedido 3: outros cortes de tempo de GPU em 1600x900
 
