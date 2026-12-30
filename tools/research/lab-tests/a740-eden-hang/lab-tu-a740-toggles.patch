@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amaral Adreno Tools <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:00:00 +0000
+Subject: [PATCH] lab: TU_LAB_A740 toggles for the Mesa 34e5db8 A740 changes
+
+Lab only, never in a release series. Applies on top of the 5.10.20.2
+Standard series. TU_LAB_A740 (Android: debug.mesa.tu.lab.a740) is a
+comma list: nogenclear, noldcksync, oldprefetch.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index e0d64e874e6..823305fc8b3 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1766,6 +1766,29 @@ tu_physical_device_init(struct tu_physical_device *device,
+       if (!is_kgsl(instance))
+          device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;
+ 
++      /* Amaral lab (not for release): TU_LAB_A740, or the Android property
++       * debug.mesa.tu.lab.a740, is a comma list that turns off, one at a
++       * time, the A740 behaviours that Mesa 34e5db8 added over 8e0f6be:
++       *  - nogenclear:  no generic clear (BLIT_EVENT_CLEAR), as before
++       *                 7a43431e65f;
++       *  - noldcksync:  no QCTDD11168486 ep_ldc_k_sync quirk (c6032750c90);
++       *  - oldprefetch: 32 descriptor prefetches per kind in every stage,
++       *                 as before 8d91b02391e.
++       */
++      const char *lab = os_get_option("TU_LAB_A740");
++      if (lab && *lab) {
++         if (strstr(lab, "nogenclear"))
++            device->dev_info.props.has_generic_clear = false;
++         if (strstr(lab, "noldcksync"))
++            device->dev_info.quirks.QCTDD11168486_ep_ldc_k_sync = false;
++         if (strstr(lab, "oldprefetch")) {
++            device->dev_info.props.max_desc_prefetches_fs = 32;
++            device->dev_info.props.max_desc_prefetches_non_fs = 32;
++            device->dev_info.props.max_desc_prefetches_binning_vs = 32;
++         }
++         mesa_logw("TU_LAB_A740=%s (lab build, not for release)", lab);
++      }
++
+       device->usable_gmem_size_gmem =
+          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,
+                                      &device->config_gmem,
