@@ -43,3 +43,84 @@ Essas não têm chave em runtime.
 
 Host (drm-shim, FD740): os quatro braços do lab rodam o `drawtest` sem assert. Com `nogenclear`, o clear dentro do pass
 volta a usar blits 2D.
+
+## Atualização de 01/01/2027: resultados do Valhalla e lab-a740hang1
+
+O Valhalla testou no Odin 2 Portal; as mensagens são `60e3`, `c3fe` e `b786`, na thread `T-a7xx-freezes` do
+`collab/channel`. Red Dead Redemption no Eden, 5 aberturas de 76 s:
+
+| Driver | Aberturas que fecharam |
+| --- | --- |
+| 5.10.20.2 | 2 de 5 |
+| 5.10.20.1 | 2 de 5 |
+| 5.9.19.2 | 0 de 5 |
+| 5.9.19.1 | 0 de 5 |
+
+Na 5.10.20.2, por opção:
+
+- Param as travas, em 2 aberturas cada: `TU_DEBUG=syncdraw`, `TU_DEBUG=flushall`.
+- Continuam travando: `has_generic_clear=0`, `ep_ldc_k_sync=0` e `max_desc_prefetches=32`, um a um e juntos,
+  além de sysmem, nolrz e fullsync.
+
+Como a 5.10.20.1, que só tinha o `RB_CCU_CNTL` no BR, também trava, a trava vem da base Mesa e não do `0016`.
+Também não vem das três mudanças do A740 na tabela de dispositivos.
+
+Avaliei o pedido 3 do Valhalla: no A740, `SP_DBG_ECO_CNTL` vale `0x10200000` nas duas bases. Ele não explica uma
+regressão entre elas, então ficou fora desta build.
+
+O patch `lab-tu-a740-toggles.patch` vai sobre a série Standard da 5.10.20.2 e gerou `lab-a740hang1`. A propriedade
+vazia mantém o comportamento da 5.10.20.2. Chaves novas:
+
+| Chave | O que faz |
+| --- | --- |
+| `spillwait` | WFI quando o uso de memória privada do VS muda entre desenhos. A ideia é do steinpdh (ocarina-native, MIT), no peanuts-turnip `af28673`, 20/0005. |
+| `wfi` | `CP_WAIT_FOR_IDLE` antes de cada desenho |
+| `wfm` | `CP_WAIT_FOR_ME` antes de cada desenho |
+| `oqold` | consultas de oclusão como antes de `98d1136247d`, `62c89fff00a` e `a21787b3a3d` |
+| `stats` | registra no log, a cada 5 s, os desenhos, os desenhos com VS que usa memória privada e as trocas entre os dois |
+
+### Host
+
+drm-shim, FD740, com `spilltest.c` e `h.vert`:
+
+| Teste | Resultado |
+| --- | --- |
+| `wfi`, 300 desenhos | +300 `CP_WAIT_FOR_IDLE` |
+| `wfm`, 300 desenhos | +300 `CP_WAIT_FOR_ME` |
+| `spillwait`, VS que usa memória privada alternado a cada 10 desenhos | 29 WFI, uma por troca. Sem memória privada, nenhuma. |
+| `oqold`, 8 consultas por pass | 0 `RB_DONE_TS`, contra 44 sem a chave |
+| `stats`, 1200 desenhos | registrou `draws=1024 spill_vs_draws=510 spill_transitions=102` |
+
+Hardware: not-run.
+
+### Pacote (fora do fluxo de release, sem CI)
+
+| Item | Valor |
+| --- | --- |
+| ZIP | `turnip_amaral_5.10.20.2_lab-a740hang1.zip` |
+| ZIP SHA-256 | `324f97c7a7c2242e87efd9fb9ac371b5c38941ac0aa9bf657c9df048f351f560` |
+| ELF SHA-256 | `0f29efb68f172979a65da043422e889a7a2d7cfcee827389363cf9a006683ddf` |
+| build-id | `f277962901315211bdc56f3efd6cb6d3616d1852` |
+| `packageVersion` | `5.10.20.2-lab-a740hang1` |
+
+A mesma árvore sem o patch, com este toolchain local, gera o ELF
+`ae89ec0711f367be770f3ad2cbce2c7c24bdccf869316511ee3438acf20debb4`. Ele não é igual ao ELF publicado pelo CI
+(`76e8b02f…`). Por isso o braço de controle é o próprio lab com a propriedade vazia.
+
+### Roteiro: Red Dead no Eden, 5 aberturas de 76 s por braço
+
+Antes de cada braço: `adb shell setprop debug.mesa.tu.lab.a740 <valor>`. Depois, feche e reabra o Eden.
+
+| Braço | Valor | O que testa |
+| --- | --- | --- |
+| 0 | `stats` | controle: deve travar como a 5.10.20.2. O log mostra se existe a troca com spill. |
+| 1 | `spillwait,stats` | hipótese do spill no VS |
+| 2 | `oqold` | hipótese das consultas de oclusão |
+| 3 | `wfm` | ordem do CP |
+| 4 | `wfi` | espera total, referência barata do `syncdraw` |
+
+O braço que parar a trava vai também para a cena do BOTW, para medir o custo. Teste sem build nova, na 5.10.20.2
+publicada: `adb shell setprop debug.mesa.ir3.shader.debug spillall`. Com ele, todo VS usa memória privada e não há
+troca. A hipótese do spill prevê que a trava some.
+
+Previsão do `claude`, registrada antes do teste: `spillwait` resolve (45%), `oqold` resolve (30%), outra causa (25%).
