@@ -7,9 +7,15 @@ A [Latest](https://github.com/rickamaral94/Amaral-Adreno-Tools/releases/latest)
 permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 **candidata**, sem CTS/hardware/A-B concluídos. Não há promessa de ganho de FPS.
 
-## Candidata atual
+## Estado em 01/01/2027
 
-**5.10.20.2** (pré-release): Mesa `27.0.0-devel`, commit
+A Latest voltou para a **5.9.19.2**, por decisão do Rick. A série 5.10 (5.10.20.1 e 5.10.20.2) trava a GPU no
+A740 com o Red Dead Redemption no Eden e com o FC 27. A trava vem da base Mesa nova, e a investigação está em
+`tools/research/lab-tests/a740-eden-hang/`. As releases 5.10 continuam publicadas, para A/B.
+
+## Última candidata
+
+**5.10.20.2** (retirada da Latest): Mesa `27.0.0-devel`, commit
 `34e5db8952f1ab54c9559cb9c8580ab6acd25218` (main de 27/12/2026), headers Vulkan `1.4.370`. É a mesma base da 5.10.20.1.
 - `0016` ampliado: no A7XX, todas as escritas não-contexto do RB (`0x8e00`–`0x8fff`) passam a sair só no BR, por
   `CP_COND_REG_EXEC`. Isso cobre `RB_CCU_CNTL`, `RB_RBP_CNTL` e os demais magic regs do RB, que geravam os avisos AHB
@@ -17,7 +23,7 @@ permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 - Base Mesa nova desde a 5.10.20.1: entre outros, a correção ir3 das constantes de VS no A740 e o clear genérico no
   A7XX. O `0009` saiu (já está no upstream), e o `0002` ficou só com o perfil do A825.
 
-Hardware, CTS e VVL: not-run. A Latest é a 5.10.20.1. Veja as
+CTS e VVL: not-run. A Latest é a 5.9.19.2. Veja as
 [notas](docs/releases/mesa-27.0.0-devel-v5.10.20.2.md).
 
 Os defaults de GCM, suballocadores e regras BOTW/TOTK voltam ao upstream.
