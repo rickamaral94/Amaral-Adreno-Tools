@@ -2,7 +2,11 @@
 
 ## Classificação
 
-**Latest estável.**
+**Substituída pela 5.10.20.2 em 27/12/2026; a Latest voltou para a 5.9.19.2 em 01/01/2027.** A 5.10.20.1 tem a
+mesma base Mesa da 5.10.20.2 e a mesma trava do A740 no Red Dead Redemption (Eden): 2 de 5 aberturas fecharam.
+A release e os anexos continuam publicados, para A/B.
+
+Antes: Latest estável de 27/12/2026 a 27/12/2026.
 
 ## Base rastreável
 
