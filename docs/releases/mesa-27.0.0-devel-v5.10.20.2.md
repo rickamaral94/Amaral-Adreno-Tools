@@ -2,7 +2,13 @@
 
 ## Classificação
 
-**Latest estável.**
+**Retirada da Latest em 01/01/2027; substituída pela 5.9.19.2.** Por decisão do Rick, a Latest voltou para a
+5.9.19.2 até a trava do A740 ser corrigida. No Odin 2 Portal (A740, Android 17), o Red Dead Redemption no Eden
+trava a GPU na abertura: 2 de 5 aberturas fecharam com a 5.10.20.2, contra 0 de 5 com a 5.9.19.2. O FC 27 também
+caiu. A trava vem da base Mesa `8e0f6be` → `34e5db8`, não do `0016`: a 5.10.20.1 também trava. A release e os
+anexos continuam publicados, para A/B. Investigação em `tools/research/lab-tests/a740-eden-hang/`.
+
+Antes: Latest estável de 27/12/2026 a 01/01/2027.
 
 ## Base rastreável
 
