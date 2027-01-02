@@ -12,7 +12,8 @@
     "patches/0013-vk-dynstate-copy-skip-rs-stencil.patch",
     "patches/0014-vk-dynstate-copy-skip-more-groups.patch",
     "patches/0015-tu-early-z-safe-depth-direction-sysmem.patch",
-    "patches/0016-tu-a7xx-ccu-cntl-br-only.patch"
+    "patches/0016-tu-a7xx-ccu-cntl-br-only.patch",
+    "patches/0017-tu-revert-per-tile-outside-occlusion-queries.patch"
   ],
   "oneui_extra": [
     "patches/0003-oneui-ubwc.patch"
