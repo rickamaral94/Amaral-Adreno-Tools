@@ -1,0 +1,4252 @@
+Subject: [PATCH] lab a740main: Mesa main 0a72b89a4fd with the 5.10.20.2 series and 0017
+
+Lab only. Applied on top of the 5.10.20.2 Standard series (Mesa 34e5db8), it
+turns src/freedreno, src/vulkan, src/compiler, src/util and include into
+upstream 0a72b89a4fdcd5b4f70ecc698ba5651e66745d6a with the same series and
+the draft 0017 (revert of a51bb292f1b and a788d2fe94e). 64 upstream commits
+touch those directories since 34e5db8, among them the a7xx ir3 work of
+MR 47224 (92fa93ea, efae8a08, 59d564c7, 58359c28). The second hunk of 0007
+(tu_shader_create upload failure) is dropped there: upstream 989328d72a5
+already frees the shader on that path. Other directories stay at 34e5db8.
+
+Generated-by: LLM
+---
+diff --git a/src/compiler/isaspec/encode.py b/src/compiler/isaspec/encode.py
+index da94d595f72..09339f6e81c 100755
+--- a/src/compiler/isaspec/encode.py
++++ b/src/compiler/isaspec/encode.py
+@@ -183,6 +183,12 @@ class State(object):
+     def __init__(self, isa):
+         self.isa = isa
+         self.warned_missing_extractors = []
++        # Expression evaluator functions, as (leaf, expr, name) in the order
++        # they were created, and their names by (leaf, expr) and by the
++        # code they would generate:
++        self.expr_variants = []
++        self.expr_variant_names = {}
++        self.expr_variant_keys = {}
+ 
+     def bitset_cases(self, bitset, leaf_bitset=None):
+         if leaf_bitset is None:
+@@ -279,7 +285,7 @@ class State(object):
+         field = self.resolve_simple_field(bitset, name)
+         if isinstance(field, BitSetDerivedField):
+             expr = self.isa.expressions[field.expr]
+-            return self.expr_name(bitset.get_root(), expr) + '(s, p, src)'
++            return self.expr_func(bitset, expr) + '(s, p, src)'
+         if extr is None:
+             if name in self.unique_param_names():
+                 extr = 'p->' + name
+@@ -317,6 +323,49 @@ class State(object):
+     def expr_name(self, root, expr):
+        return root.get_c_name() + '_' + expr.get_c_name()
+ 
++    # The fields an expression uses are resolved in the context of the leaf
++    # being encoded, and leafs may define them differently (for example a
++    # FULL derived from a different field), so an expression may need a
++    # different evaluator function per leaf.  Leafs that would generate the
++    # same code share one, and the first keeps the plain expr_name().
++    def expr_func(self, leaf, expr):
++        name = self.expr_variant_names.get((leaf, expr))
++        if name is not None:
++            return name
++
++        key = [leaf.get_root(), expr]
++        for fieldname in expr.fieldnames:
++            field = self.resolve_simple_field(leaf, fieldname)
++            if field is not None and field.get_c_typename() == 'TYPE_BITSET':
++                key.append((fieldname,
++                            tuple(self.expr_extractor(leaf, param[0], 'p') for param in field.params),
++                            self.expr_extractor(leaf, fieldname, '&bp')))
++            else:
++                key.append((fieldname, self.expr_extractor(leaf, fieldname, 'p')))
++        key = tuple(key)
++
++        name = self.expr_variant_keys.get(key)
++        if name is None:
++            name = self.expr_name(leaf.get_root(), expr)
++            nvariants = sum(1 for v in self.expr_variants
++                            if v[0].get_root() == leaf.get_root() and v[1] == expr)
++            if nvariants:
++                name += '_' + str(nvariants)
++            self.expr_variant_keys[key] = name
++            self.expr_variants.append((leaf, expr, name))
++
++        self.expr_variant_names[(leaf, expr)] = name
++        return name
++
++    # Creates the evaluator functions for every expression used by every
++    # leaf of the root, returning the new ones as (leaf, expr, name).
++    def root_expr_variants(self, root):
++        start = len(self.expr_variants)
++        for leaf in self.encode_leafs(root):
++            for expr in self.bitset_used_exprs(leaf):
++                self.expr_func(leaf, expr)
++        return self.expr_variants[start:]
++
+ template = """\
+ /* Copyright (C) 2020 Google, Inc.
+  *
+@@ -463,9 +512,9 @@ struct bitset_params {
+  };
+ </%def>
+ 
+-<%def name="render_expr(leaf, expr)">
++<%def name="render_expr(leaf, expr, name)">
+ static inline int64_t
+-${s.expr_name(leaf.get_root(), expr)}(struct encode_state *s, const struct bitset_params *p, const ${leaf.get_root().encode.type} src)
++${name}(struct encode_state *s, const struct bitset_params *p, const ${leaf.get_root().encode.type} src)
+ {
+ %   for fieldname in expr.fieldnames:
+     int64_t ${fieldname};
+@@ -489,26 +538,16 @@ ${s.expr_name(leaf.get_root(), expr)}(struct encode_state *s, const struct bitse
+ ## the context in which they are used to know the correct src type
+ 
+ %for root in s.encode_roots():
+-%   for leaf in s.encode_leafs(root):
+-%      for expr in s.bitset_used_exprs(leaf):
+-static inline int64_t ${s.expr_name(leaf.get_root(), expr)}(struct encode_state *s, const struct bitset_params *p, const ${leaf.get_root().encode.type} src);
+-%      endfor
++%   for leaf, expr, name in s.root_expr_variants(root):
++static inline int64_t ${name}(struct encode_state *s, const struct bitset_params *p, const ${leaf.get_root().encode.type} src);
+ %   endfor
+ %endfor
+ 
+ %for root in s.encode_roots():
+-<%
+-    rendered_exprs = []
+-%>
+-%   for leaf in s.encode_leafs(root):
+-%      for expr in s.bitset_used_exprs(leaf):
+-<%
+-          if expr in rendered_exprs:
+-             continue
+-          rendered_exprs.append(expr)
+-%>
+-          ${render_expr(leaf, expr)}
+-%      endfor
++%   for leaf, expr, name in s.expr_variants:
++%      if leaf.get_root() == root:
++          ${render_expr(leaf, expr, name)}
++%      endif
+ %   endfor
+ %endfor
+ 
+@@ -596,9 +635,9 @@ encode_bitset_template = """
+ isa = s.isa
+ %>
+ 
+-<%def name="case_pre(root, expr)">
++<%def name="case_pre(leaf, expr)">
+ %if expr is not None:
+-    if (${s.expr_name(root, expr)}(s, p, src)) {
++    if (${s.expr_func(leaf, expr)}(s, p, src)) {
+ %else:
+     {
+ %endif
+@@ -636,7 +675,7 @@ isa = s.isa
+     # the fallback
+     seen_fields = {}
+ %>
+-    ${case_pre(root, case.expr)}
++    ${case_pre(leaf, case.expr)}
+ %   for df in case.display_fields():
+ %       for f in df.fields():
+ <%
+@@ -658,7 +697,7 @@ isa = s.isa
+               continue
+           seen_fields[expr].append(f.field.name)
+ %>
+-           ${case_pre(root, expr)}
++           ${case_pre(leaf, expr)}
+ %         if f.field.get_c_typename() == 'TYPE_BITSET':
+              { ${encode_params(leaf, f.field)}
+                bitmask_t tmp = encode${isa.roots[f.field.type].get_c_name()}(s, &bp, ${s.extractor(leaf, f.field.name)});
+@@ -686,7 +725,7 @@ isa = s.isa
+           # go down due to passing an earlier if()
+           continue
+ %>
+-       ${case_pre(root, expr)}
++       ${case_pre(leaf, expr)}
+        const bitmask_t packed = pack_field(${f.field.low}, ${f.field.high}, ${f.field.val}, ${f.signed()});
+        BITSET_OR(val.bitset, val.bitset, packed.bitset);
+        ${case_post(root, None)}
+diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
+index abf8ab1c6e2..1f0f6abe1d4 100644
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -3782,7 +3782,8 @@ nir_block_ends_in_return_or_halt(nir_block *block)
+ 
+    nir_jump_instr *jump_instr = nir_instr_as_jump(instr);
+    return jump_instr->type == nir_jump_return ||
+-          jump_instr->type == nir_jump_halt;
++          jump_instr->type == nir_jump_halt ||
++          jump_instr->type == nir_jump_abort;
+ }
+ 
+ static inline bool
+diff --git a/src/compiler/nir/nir_algebraic.py b/src/compiler/nir/nir_algebraic.py
+index 3a97eb6a0c9..e66c6e46c2c 100644
+--- a/src/compiler/nir/nir_algebraic.py
++++ b/src/compiler/nir/nir_algebraic.py
+@@ -1820,6 +1820,13 @@ class AlgebraicPass(object):
+                     xform_defs.append(
+                         f"  nir_def *replace_{bits} = nir_u2u{bits}(b, {replace_def});")
+                     replace_def = f"replace_{bits}"
++            if xform.search.cond == "only_lower_24_bits_used":
++                xform_defs.append(
++                    f"  nir_def *search_24 = nir_iand_imm(b, {search_def}, 0xffffff);")
++                search_def = "search_24"
++                xform_defs.append(
++                    f"  nir_def *replace_24 = nir_iand_imm(b, {replace_def}, 0xffffff);")
++                replace_def = "replace_24"
+             if xform.search.cond == "is_only_used_as_float" or xform.search.cond == "is_only_used_as_float_nsz":
+                 zero = "-0.0"
+                 if xform.search.cond == "is_only_used_as_float_nsz":
+diff --git a/src/compiler/nir/nir_control_flow.c b/src/compiler/nir/nir_control_flow.c
+index 1cdc2c2d461..301dbfc9928 100644
+--- a/src/compiler/nir/nir_control_flow.c
++++ b/src/compiler/nir/nir_control_flow.c
+@@ -799,7 +799,7 @@ relink_jump_halt_cf_node(nir_cf_node *node, nir_block *end_block)
+        */
+       assert(jump->type != nir_jump_return);
+ 
+-      if (jump->type == nir_jump_halt) {
++      if (jump->type == nir_jump_halt || jump->type == nir_jump_abort) {
+          unlink_block_successors(block);
+          link_blocks(block, end_block, NULL);
+       }
+diff --git a/src/compiler/nir/nir_deref.c b/src/compiler/nir/nir_deref.c
+index d2aae0e0bb4..ab886261371 100644
+--- a/src/compiler/nir/nir_deref.c
++++ b/src/compiler/nir/nir_deref.c
+@@ -498,8 +498,8 @@ nir_fixup_deref_types(nir_shader *shader)
+                                        NULL);
+ }
+ 
+-static bool
+-modes_may_alias(nir_variable_mode a, nir_variable_mode b)
++bool
++nir_modes_may_alias(nir_variable_mode a, nir_variable_mode b)
+ {
+    /* Generic pointers can alias with SSBOs */
+    if ((a & (nir_var_mem_ssbo | nir_var_mem_global)) &&
+@@ -644,7 +644,7 @@ nir_deref_compare_result
+ nir_compare_deref_paths(nir_deref_path *a_path,
+                         nir_deref_path *b_path)
+ {
+-   if (!modes_may_alias(b_path->path[0]->modes, a_path->path[0]->modes))
++   if (!nir_modes_may_alias(b_path->path[0]->modes, a_path->path[0]->modes))
+       return nir_derefs_do_not_alias;
+ 
+    if (a_path->path[0]->deref_type != b_path->path[0]->deref_type)
+@@ -656,7 +656,7 @@ nir_compare_deref_paths(nir_deref_path *a_path,
+       const nir_variable *b_var = b_path->path[0]->var;
+ 
+       /* If we got here, the two variables must have the same mode.  The
+-       * only way modes_may_alias() can return true for two different modes
++       * only way nir_modes_may_alias() can return true for two different modes
+        * is if one is global and the other ssbo.  However, Global variables
+        * only exist in OpenCL and SSBOs don't exist there.  No API allows
+        * both for variables.
+diff --git a/src/compiler/nir/nir_deref.h b/src/compiler/nir/nir_deref.h
+index 290dc3c98bb..20d393f75b3 100644
+--- a/src/compiler/nir/nir_deref.h
++++ b/src/compiler/nir/nir_deref.h
+@@ -74,6 +74,8 @@ nir_deref_compare_result nir_compare_derefs_and_paths(void *mem_ctx,
+                                                       nir_deref_and_path *a,
+                                                       nir_deref_and_path *b);
+ 
++bool nir_modes_may_alias(nir_variable_mode a, nir_variable_mode b);
++
+ #ifdef __cplusplus
+ } /* extern "C" */
+ #endif
+diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
+index 64f0969be8e..b9f374245d5 100644
+--- a/src/compiler/nir/nir_divergence_analysis.c
++++ b/src/compiler/nir/nir_divergence_analysis.c
+@@ -980,11 +980,16 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
+    }
+ 
+    case nir_intrinsic_shuffle:
+-   case nir_intrinsic_shuffle_intel:
+       is_divergent = src_divergent(instr->src[0], state) &&
+                      src_divergent(instr->src[1], state);
+       break;
+ 
++   case nir_intrinsic_shuffle_intel:
++      is_divergent = src_divergent(instr->src[1], state) &&
++                     (nir_src_num_components(instr->src[0]) > 1 ||
++                      src_divergent(instr->src[0], state));
++      break;
++
+    case nir_intrinsic_load_param:
+       is_divergent =
+          !state->impl->function->params[nir_intrinsic_param_idx(instr)].is_uniform;
+@@ -1167,7 +1172,10 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
+    case nir_intrinsic_cmat_muladd_amd:
+    case nir_intrinsic_cmat_muladd_pan:
+    case nir_intrinsic_dpas_intel:
+-   case nir_intrinsic_convert_cmat_intel:
++   case nir_intrinsic_slice_pack_intel:
++   case nir_intrinsic_slice_unpack_intel:
++   case nir_intrinsic_slice_to_vnni_intel:
++   case nir_intrinsic_slice_from_vnni_intel:
+    case nir_intrinsic_load_coverage_mask_intel:
+    case nir_intrinsic_gather_lanes_intel:
+    case nir_intrinsic_replicate_intel:
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index ebdadd1bd99..fd1659988bc 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -379,10 +379,6 @@ index("unsigned", "submat_b")
+ index("unsigned", "systolic_depth")
+ index("unsigned", "repeat_count")
+ 
+-# For Intel convert_cmat_intel intrinsic.
+-index("struct glsl_cmat_description", "dst_cmat_desc", size = 2)
+-index("struct glsl_cmat_description", "src_cmat_desc", size = 2)
+-
+ # For an AGX tilebuffer intrinsics, whether the coordinates are implicit or
+ # explicit. Implicit coordinates are used in fragment shaders, explicit
+ # coordinates in compute.
+@@ -2886,8 +2882,10 @@ intrinsic("load_reloc_const_intel", dest_comp=1, bit_sizes=[32],
+ intrinsic("store_render_target_intel", [1, 4, 4, 1, 1, 1, 1], indices=[TARGET], bit_sizes=[64, 32, 32, 32, 32, 32, 32])
+ 
+ # Shuffle with an offset in bytes instead of a lane index.
++# With a multi-component payload, the offset assumes components are laid out
++# sequentially across the subgroup.
+ # src[] = { payload, lane offset in bytes }
+-intrinsic("shuffle_intel", src_comp=[1, 1], dest_comp=0, bit_sizes=src0, flags=SUBGROUP_FLAGS)
++intrinsic("shuffle_intel", src_comp=[-1, 1], dest_comp=1, bit_sizes=src0, flags=SUBGROUP_FLAGS)
+ 
+ # NIR has vec16 but not vec32. Therefore, Jay's subgroup lowering uses opaque
+ # convergent "handles" representing a convergent SIMD-width vector (vec32 for
+@@ -3135,9 +3133,27 @@ intrinsic("dpas_intel", dest_comp=0, src_comp=[0, -1, -1],
+           indices=[DEST_BASE_TYPE, SRC_BASE_TYPE, SATURATE, SYSTOLIC_DEPTH, REPEAT_COUNT],
+           flags=[CAN_ELIMINATE])
+ 
+-intrinsic("convert_cmat_intel", dest_comp=0, src_comp=[-1],
+-          indices=[DST_CMAT_DESC, SRC_CMAT_DESC],
+-          flags=[CAN_ELIMINATE])
++# Repack component-major subgroup elements between packed 32-bit words
++# and vectors of 8/16-bit elements.  For subgroup size S and packing P,
++# unpacked[c][lane] = packed[(c*S + lane)/P][(c*S + lane)%P].
++# slice_pack_intel packs a P-component vector into one 32-bit dword;
++# slice_unpack_intel performs the inverse mapping.  The API subgroup size must
++# match the dispatch width.  Inactive source lanes are undefined.
++intrinsic("slice_pack_intel", dest_comp=1, src_comp=[0],
++          bit_sizes=[32], flags=SUBGROUP_FLAGS)
++intrinsic("slice_unpack_intel", dest_comp=0, src_comp=[1],
++          bit_sizes=[8, 16], flags=SUBGROUP_FLAGS)
++
++# 16-bit VNNI register relayout for Intel cooperative matrix B slices.
++# src0 and src1 supply the 32-bit source slice components, CLUSTER_SIZE is
++# the B-slice column width, and OFFSET0/OFFSET1 give the source byte offsets
++# within src0/src1.  The API subgroup size must match the dispatch width.
++intrinsic("slice_to_vnni_intel", dest_comp=1, src_comp=[1, 1],
++          bit_sizes=[32], indices=[CLUSTER_SIZE, OFFSET0, OFFSET1],
++          flags=SUBGROUP_FLAGS)
++intrinsic("slice_from_vnni_intel", dest_comp=1, src_comp=[1, 1],
++          bit_sizes=[32], indices=[CLUSTER_SIZE, OFFSET0, OFFSET1],
++          flags=SUBGROUP_FLAGS)
+ 
+ # Counter intrinsic for divergent barrier workaround.
+ #
+diff --git a/src/compiler/nir/nir_lower_alu_width.c b/src/compiler/nir/nir_lower_alu_width.c
+index 9129f2b1144..56e918bde88 100644
+--- a/src/compiler/nir/nir_lower_alu_width.c
++++ b/src/compiler/nir/nir_lower_alu_width.c
+@@ -243,6 +243,12 @@ lower_alu_instr_width(nir_builder *b, nir_instr *instr, void *_data)
+        */
+       return NULL;
+ 
++   case nir_op_fnormalize2_etna:
++   case nir_op_fnormalize3_etna:
++   case nir_op_fnormalize4_etna:
++      /* Every channel of the result reads all channels of the source. */
++      return NULL;
++
+    case nir_op_pack_half_2x16: {
+       if (!b->shader->options->lower_pack_half_2x16)
+          return NULL;
+diff --git a/src/compiler/nir/nir_lower_int64.c b/src/compiler/nir/nir_lower_int64.c
+index 90ea327fbde..eb122c3296d 100644
+--- a/src/compiler/nir/nir_lower_int64.c
++++ b/src/compiler/nir/nir_lower_int64.c
+@@ -643,34 +643,6 @@ lower_irem64(nir_builder *b, nir_def *n, nir_def *d)
+    return nir_bcsel(b, n_is_neg, nir_ineg(b, r), r);
+ }
+ 
+-static nir_def *
+-lower_extract(nir_builder *b, nir_op op, nir_def *x, nir_def *c)
+-{
+-   assert(op == nir_op_extract_u8 || op == nir_op_extract_i8 ||
+-          op == nir_op_extract_u16 || op == nir_op_extract_i16);
+-
+-   const int chunk = nir_src_as_uint(nir_src_for_ssa(c));
+-   const int chunk_bits =
+-      (op == nir_op_extract_u8 || op == nir_op_extract_i8) ? 8 : 16;
+-   const int num_chunks_in_32 = 32 / chunk_bits;
+-
+-   nir_def *extract32;
+-   if (chunk < num_chunks_in_32) {
+-      extract32 = nir_build_alu(b, op, nir_unpack_64_2x32_split_x(b, x),
+-                                nir_imm_int(b, chunk),
+-                                NULL, NULL);
+-   } else {
+-      extract32 = nir_build_alu(b, op, nir_unpack_64_2x32_split_y(b, x),
+-                                nir_imm_int(b, chunk - num_chunks_in_32),
+-                                NULL, NULL);
+-   }
+-
+-   if (op == nir_op_extract_i8 || op == nir_op_extract_i16)
+-      return lower_i2i64(b, extract32);
+-   else
+-      return lower_u2u64(b, extract32);
+-}
+-
+ static nir_def *
+ lower_ufind_msb64(nir_builder *b, nir_def *x)
+ {
+@@ -954,11 +926,6 @@ nir_lower_int64_op_to_options_mask(nir_op opcode)
+    case nir_op_ishr:
+    case nir_op_ushr:
+       return nir_lower_shift64;
+-   case nir_op_extract_u8:
+-   case nir_op_extract_i8:
+-   case nir_op_extract_u16:
+-   case nir_op_extract_i16:
+-      return nir_lower_extract64;
+    case nir_op_ufind_msb:
+       return nir_lower_ufind_msb64;
+    case nir_op_find_lsb:
+@@ -1061,11 +1028,6 @@ lower_int64_alu_instr(nir_builder *b, nir_alu_instr *alu)
+       return lower_ishr64(b, src[0], src[1]);
+    case nir_op_ushr:
+       return lower_ushr64(b, src[0], src[1]);
+-   case nir_op_extract_u8:
+-   case nir_op_extract_i8:
+-   case nir_op_extract_u16:
+-   case nir_op_extract_i16:
+-      return lower_extract(b, alu->op, src[0], src[1]);
+    case nir_op_ufind_msb:
+       return lower_ufind_msb64(b, src[0]);
+    case nir_op_find_lsb:
+diff --git a/src/compiler/nir/nir_opcodes.py b/src/compiler/nir/nir_opcodes.py
+index e95772f3c44..d46ee3ca382 100644
+--- a/src/compiler/nir/nir_opcodes.py
++++ b/src/compiler/nir/nir_opcodes.py
+@@ -261,7 +261,7 @@ OpenCL.
+      """)
+ 
+ unop("isign", tint, "(src0 == 0) ? 0 : ((src0 > 0) ? 1 : -1)")
+-unop("iabs", tint, "(src0 < 0) ? -src0 : src0")
++unop("iabs", tint, "(src0 < 0 && src0 != u_intN_min(bit_size)) ? -src0 : src0")
+ unop("fabs", tfloat, "fabs(src0)")
+ unop("fsat", tfloat, ("util_min_num(util_max_num(src0, 0.0), 1.0)"))
+ unop("frcp", tfloat, "bit_size == 64 ? 1.0 / src0 : 1.0f / src0")
+@@ -855,7 +855,7 @@ Multiply low 16-bits of the sources, with zero extension, producing a 32-bit
+ result
+       """)
+ 
+-binop("imul_32x16", tint32, "", "src0 * (int16_t) src1",
++binop("imul_32x16", tint32, "", "(uint32_t)src0 * (uint32_t)(int16_t) src1",
+       description = "Multiply 32-bits with low 16-bits, with sign extension")
+ binop("umul_32x16", tuint32, "", "src0 * (uint16_t) src1",
+       description = "Multiply 32-bits with low 16-bits, with zero extension")
+@@ -1272,7 +1272,7 @@ triop("flrp", tfloat, "", "src0 * (1 - src2) + src1 * src2")
+ triop("iadd3", tint, _2src_commutative, "(uint64_t)src0 + (uint64_t)src1 + (uint64_t)src2",
+       description = "Ternary addition")
+ 
+-triop("imad", tint, _2src_commutative, "src0 * src1 + src2",
++triop("imad", tint, _2src_commutative, "(uint64_t)src0 * (uint64_t)src1 + (uint64_t)src2",
+       description = "Integer multiply-add")
+ 
+ csel_description = """
+@@ -1443,6 +1443,35 @@ dst = (base & ~mask) | ((insert << offset) & mask);
+ opcode("lea_etna", 0, tuint32, [0, 0, 0], [tuint32, tuint32, tuint32], False,
+        "", "src0 + (src1 << (src2 & 31))")
+ 
++# Etnaviv-specific normalize, with the semantics of OpenCL normalize().
++# The hardware sequence (norm_dp, rsq, norm_mul) avoids the overflow
++# and underflow issues of dot(v, v) in fp32.
++#
++# A zero vector produces a zero vector. Infinite components are treated
++# as 1 or -1, and all other components as zero.
++#
++# The expression reads four components. NIR passes 0 for components
++# that are not part of the opcode.
++for n in range(2, 5):
++   unop_horiz(f"fnormalize{n}_etna", n, tfloat32, n, tfloat32, """
++double v[] = {src0.x, src0.y, src0.z, src0.w};
++double len2 = 0.0;
++for (unsigned i = 0; i < 4; i++)
++   len2 += v[i] * v[i];
++if (isinf(len2)) {
++   len2 = 0.0;
++   for (unsigned i = 0; i < 4; i++) {
++      v[i] = copysign(isinf(v[i]) ? 1.0 : 0.0, v[i]);
++      len2 += v[i] * v[i];
++   }
++}
++double scale = len2 == 0.0 ? 1.0 : 1.0 / sqrt(len2);
++dst.x = v[0] * scale;
++dst.y = v[1] * scale;
++dst.z = v[2] * scale;
++dst.w = v[3] * scale;
++""")
++
+ quadop_horiz("vec4", 4, 1, 1, 1, 1, """
+ dst.x = src0.x;
+ dst.y = src1.x;
+@@ -1504,7 +1533,7 @@ dst.p = src15.x;
+ # sources, such that lower precision integer multiplies can be used.
+ # This is useful on hw that has 24b or perhaps 16b integer multiply
+ # instructions.
+-binop("amul", tint, _2src_commutative + associative, "src0 * src1")
++binop("amul", tint, _2src_commutative + associative, "(uint64_t)src0 * (uint64_t)src1")
+ 
+ # ir3-specific instruction that maps directly to mul-add shift high mix,
+ # (IMADSH_MIX16 i.e. al * bh << 16 + c). It is used for lowering integer
+@@ -1520,6 +1549,15 @@ dst = (((uint32_t)src0 & 0xffff) * ((uint32_t)src1 >> 16) << 16) + src2;
+ triop("imad24_ir3", tint32, _2src_commutative,
+       "util_mask_sign_extend(src0, 24) * util_mask_sign_extend(src1, 24) + src2")
+ 
++# ir3-specific instruction that maps directly to full-register ir3 mad.u16 (or
++# a7xx mad32.u16, which can also take the high 16 bits of each source).
++triop("umad_16x16_ir3", tuint32, _2src_commutative,
++      "(uint32_t)(uint16_t)src0 * (uint32_t)(uint16_t)src1 + src2",
++      description = """
++Multiply low 16-bits of the first two sources, with zero extension, and add
++the 32-bit third source
++      """)
++
+ def triop_shift_ir3(name, shift_op, bit_op):
+     opcode(name, 0, tuint, [0, 0, 0], [tuint, tuint32, tuint], False, "",
+            f"(src0 {shift_op} (src1 & (sizeof(src0) * 8 - 1))) {bit_op} src2")
+@@ -1723,7 +1761,7 @@ signed value for its bit size.  The result is undefined otherwise.
+ 
+ # Intel multiply-adds
+ opcode("imad_32x16_intel", 0, tint32, [0, 0, 0], [tint32, tint16, tint32],
+-       False, "", "(src0 * src1) + src2",
++       False, "", "((uint32_t)src0 * (uint32_t)src1) + (uint32_t)src2",
+       description = "Multiply 32-bits with 16-bits, with sign extension, then add a 32-bit value")
+ opcode("umad_32x16_intel", 0, tuint32, [0, 0, 0], [tuint32, tuint16, tuint32],
+        False, "", "(src0 * src1) + src2",
+@@ -1777,7 +1815,7 @@ binop("umul24", tint32, _2src_commutative,
+ 
+ # relaxed versions of the above, which assume input is in the 24bit range (no clamping).
+ binop("imul24_relaxed", tint32, _2src_commutative, """
+-dst = src0 * src1;
++dst = (uint32_t)src0 * (uint32_t)src1;
+ if (util_mask_sign_extend(src0, 24) != src0 || util_mask_sign_extend(src1, 24) != src1)
+     poison = true;
+ """)
+@@ -1939,14 +1977,14 @@ unop_convert("unpack_half_x_dxil", tfloat32, tuint32,
+ # the resulting vectors.  src2 is added to the result of the dot-product.
+ opcode("sdot_4x8_iadd", 0, tint32, [0, 0, 0], [tuint32, tuint32, tint32],
+        False, _2src_commutative, """
+-   const int32_t v0x = (int8_t)(src0      );
+-   const int32_t v0y = (int8_t)(src0 >>  8);
+-   const int32_t v0z = (int8_t)(src0 >> 16);
+-   const int32_t v0w = (int8_t)(src0 >> 24);
+-   const int32_t v1x = (int8_t)(src1      );
+-   const int32_t v1y = (int8_t)(src1 >>  8);
+-   const int32_t v1z = (int8_t)(src1 >> 16);
+-   const int32_t v1w = (int8_t)(src1 >> 24);
++   const int64_t v0x = (int8_t)(src0      );
++   const int64_t v0y = (int8_t)(src0 >>  8);
++   const int64_t v0z = (int8_t)(src0 >> 16);
++   const int64_t v0w = (int8_t)(src0 >> 24);
++   const int64_t v1x = (int8_t)(src1      );
++   const int64_t v1y = (int8_t)(src1 >>  8);
++   const int64_t v1z = (int8_t)(src1 >> 16);
++   const int64_t v1w = (int8_t)(src1 >> 24);
+ 
+    dst = (v0x * v1x) + (v0y * v1y) + (v0z * v1z) + (v0w * v1w) + src2;
+ """)
+@@ -1975,10 +2013,10 @@ opcode("udot_4x8_uadd", 0, tuint32, [0, 0, 0], [tuint32, tuint32, tuint32],
+ # and source 1 mean that this opcode is not 2-source commutative
+ opcode("sudot_4x8_iadd", 0, tint32, [0, 0, 0], [tuint32, tuint32, tint32],
+        False, "", """
+-   const int32_t v0x = (int8_t)(src0      );
+-   const int32_t v0y = (int8_t)(src0 >>  8);
+-   const int32_t v0z = (int8_t)(src0 >> 16);
+-   const int32_t v0w = (int8_t)(src0 >> 24);
++   const int64_t v0x = (int8_t)(src0      );
++   const int64_t v0y = (int8_t)(src0 >>  8);
++   const int64_t v0z = (int8_t)(src0 >> 16);
++   const int64_t v0w = (int8_t)(src0 >> 24);
+    const uint32_t v1x = (uint8_t)(src1      );
+    const uint32_t v1y = (uint8_t)(src1 >>  8);
+    const uint32_t v1z = (uint8_t)(src1 >> 16);
+@@ -2046,10 +2084,10 @@ opcode("sudot_4x8_iadd_sat", 0, tint32, [0, 0, 0], [tuint32, tuint32, tint32],
+ # the resulting vectors.  src2 is added to the result of the dot-product.
+ opcode("sdot_2x16_iadd", 0, tint32, [0, 0, 0], [tuint32, tuint32, tint32],
+        False, _2src_commutative, """
+-   const int32_t v0x = (int16_t)(src0      );
+-   const int32_t v0y = (int16_t)(src0 >> 16);
+-   const int32_t v1x = (int16_t)(src1      );
+-   const int32_t v1y = (int16_t)(src1 >> 16);
++   const int64_t v0x = (int16_t)(src0      );
++   const int64_t v0y = (int16_t)(src0 >> 16);
++   const int64_t v1x = (int16_t)(src1      );
++   const int64_t v1y = (int16_t)(src1 >> 16);
+ 
+    dst = (v0x * v1x) + (v0y * v1y) + src2;
+ """)
+diff --git a/src/compiler/nir/nir_opt_algebraic.py b/src/compiler/nir/nir_opt_algebraic.py
+index 4a797c78904..a9d639511c9 100644
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -203,7 +203,18 @@ optimizations = [
+    (('fltu', a, b), ('inot', ('fge', a, b))),
+    (('fneo', 0.0, a), ('flt', 0.0, ('fabs', a))),
+    (('fequ', 0.0, a), ('inot', ('flt', 0.0, ('fabs', a)))),
++   (('extract_u8', a, b),
++    ('iand', ('ushr', a, ('imul', b, 8)), 0xff)),
++   (('extract_u16', a, b),
++    ('iand', ('ushr', a, ('imul', b, 16)), 0xffff)),
+ 
++   # Shift the field to the top of the value, then arithmetic-shift it back down.
++   (('extract_i8', a, b),
++    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -8), ('imul', b, 8))),
++     ('iadd', get_bit_size(a), -8))),
++   (('extract_i16', a, 'b'),
++    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -16), ('imul', b, 16))),
++     ('iadd', get_bit_size(a), -16))),
+ 
+    (('imul', a, '#b(is_pos_power_of_two)'), ('ishl', a, ('find_lsb', b)), '!options->lower_bitops'),
+    (('imul24_relaxed', a, '#b(is_pos_power_of_two)'), ('ishl', a, ('find_lsb', b)), '!options->lower_bitops'),
+@@ -312,7 +323,7 @@ optimizations += [
+    (('fmulz(nsz)', 'a(is_finite)', 'b(is_finite)'), ('fmul', a, b)),
+    (('fmulz', a, a), ('fmul', a, a)),
+    (('ffmaz(nsz)', a, 'b(is_finite_not_zero)', c), ('ffma', a, b, c)),
+-   (('ffmaz', 'a(is_finite)', 'b(is_finite)', c), ('ffma', a, b, c)),
++   (('ffmaz(nsz)', 'a(is_finite)', 'b(is_finite)', c), ('ffma', a, b, c)),
+    (('ffmaz', a, a, b), ('ffma', a, a, b)),
+    (('imul', a, 0), 0),
+    (('imul24_relaxed', a, 0), 0),
+@@ -466,9 +477,9 @@ optimizations += [
+     (('iand(is_only_used_as_float)', a, '#b(uint)'), ('fabs', a),
+      when('a->bit_size >= 16 && b == BITFIELD64_MASK(a->bit_size - 1)'), TestStatus.UNSUPPORTED),
+     (('ixor(is_only_used_as_float)', a, '#b(uint)'), ('fneg', a),
+-     when('a->bit_size >= 16 && b == BITFIELD64_BIT(a->bit_size - 1)'), TestStatus.UNSUPPORTED),
++     when('a->bit_size >= 16 && b == BITFIELD64_BIT(a->bit_size - 1)')),
+     (('ior(is_only_used_as_float)', a, '#b(uint)'), ('fneg', ('fabs', a)),
+-     when('a->bit_size >= 16 && b == BITFIELD64_BIT(a->bit_size - 1)'), TestStatus.UNSUPPORTED),
++     when('a->bit_size >= 16 && b == BITFIELD64_BIT(a->bit_size - 1)')),
+ ]
+ 
+ # Shorthand for the expansion of just the dot product part of the [iu]dp4a
+@@ -846,6 +857,11 @@ optimizations.extend([
+    (('iadd', ('iadd(is_used_once)', d, ('ineg(is_used_once)', ('imul(is_used_once)', a, b))), ('imul(is_used_once)', a, c)),
+     ('iadd', d, ('imul', a, ('iadd', c, ('ineg', b))))),
+ 
++   # Drop masks of bits that are never read anyway, like those of 16x16 or
++   # 24x24 multiply arguments.
++   (('iand(only_lower_16_bits_used)', 'a@32', 0xffff), a),
++   (('iand(only_lower_24_bits_used)', 'a@32', 0xffffff), a),
++
+    # Comparison simplifications
+    (('inot', ('flt(is_used_once)', 'a(is_a_number)', 'b(is_a_number)')), ('fge', a, b)),
+    (('inot', ('fge(is_used_once)', 'a(is_a_number)', 'b(is_a_number)')), ('flt', a, b)),
+@@ -983,10 +999,10 @@ optimizations.extend([
+    (('flt', ('fmin', c, ('fneg', ('fadd', ('b2f', 'a@1'), ('b2f', 'b@1')))), 0.0),
+     ('ior', ('flt', c, 0.0), ('ior', a, b))),
+ 
+-   (('flt(nnan,ninf)', ('fadd', a, b), a), ('flt', b, 0.0)),
+-   (('fge(nnan,ninf)', ('fadd', a, b), a), ('fge', b, 0.0)),
+-   (('feq(nnan,ninf)', ('fadd', a, b), a), ('feq', b, 0.0)),
+-   (('fneu(nnan,ninf)', ('fadd', a, b), a), ('fneu', b, 0.0)),
++   (('flt(nnan,ninf)', ('fadd(contract)', a, b), a), ('flt', b, 0.0)),
++   (('fge(nnan,ninf)', ('fadd(contract)', a, b), a), ('fge', b, 0.0)),
++   (('feq(nnan,ninf)', ('fadd(contract)', a, b), a), ('feq', b, 0.0)),
++   (('fneu(nnan,ninf)', ('fadd(contract)', a, b), a), ('fneu', b, 0.0)),
+    (('flt',  ('~fadd(is_used_once)', a, '#b(is_finite)'), '#c(is_finite)'), ('flt', a,  ('fadd', c, ('fneg', b)))),
+    (('fge',  ('~fadd(is_used_once)', a, '#b(is_finite)'), '#c(is_finite)'), ('fge', a,  ('fadd', c, ('fneg', b)))),
+    (('feq',  ('~fadd(is_used_once)', a, '#b(is_finite)'), '#c(is_finite)'), ('feq', a,  ('fadd', c, ('fneg', b)))),
+@@ -1266,7 +1282,7 @@ optimizations.extend([
+    (('fsat', ('bcsel(is_used_once)', a, b, '#c')), ('bcsel', a, ('fsat', b), ('fsat', c))),
+    (('fsat', ('bcsel(is_used_once)', a, '#b', c)), ('bcsel', a, ('fsat', b), ('fsat', c))),
+ 
+-   (('extract_u8', ('imin', ('imax', a, 0), 0xff), 0), ('imin', ('imax', a, 0), 0xff)),
++   (('iand', ('imin', ('imax', a, 0), 0xff), 0xff), ('imin', ('imax', a, 0), 0xff)),
+ 
+    # The ior versions are exact because fmin and fmax will always pick a
+    # non-NaN value, if one exists.  Therefore (a < NaN) || (a < c) == a <
+@@ -1397,7 +1413,7 @@ for s in [16, 32, 64]:
+        (('~f2i{}'.format(s), ('f2f', a)), ('f2i{}'.format(s), a)),
+ 
+        # HLSL's sign function returns an integer
+-       (('i2f{}'.format(s), ('f2i', ('fsign', 'a@{}'.format(s)))), ('fsign', a)),
++       (('i2f{}(nsz)'.format(s), ('f2i', ('fsign', 'a@{}'.format(s)))), ('fsign', a)),
+     ])
+ 
+     if s == 32:
+@@ -1474,12 +1490,6 @@ for op in ['iand', 'ior', 'ixor']:
+         (('u2u8', (op, ('u2u16', ('u2u8', 'a@16')), ('u2u16', ('u2u8', 'b@16')))), ('u2u8', (op, a, b))),
+         (('u2u8', (op, ('u2u16', ('u2u8', 'a@32')), ('u2u16', ('u2u8', 'b@32')))), ('u2u8', (op, a, b))),
+ 
+-        # Undistribute extract from a logic op
+-        ((op, ('extract_i8', a, '#b'), ('extract_i8', c, b)), ('extract_i8', (op, a, c), b)),
+-        ((op, ('extract_u8', a, '#b'), ('extract_u8', c, b)), ('extract_u8', (op, a, c), b)),
+-        ((op, ('extract_i16', a, '#b'), ('extract_i16', c, b)), ('extract_i16', (op, a, c), b)),
+-        ((op, ('extract_u16', a, '#b'), ('extract_u16', c, b)), ('extract_u16', (op, a, c), b)),
+-
+         # Undistribute shifts from a logic op
+         ((op, ('ushr(is_used_once)', a, '#b'), ('ushr', c, b)), ('ushr', (op, a, c), b)),
+         ((op, ('ishr(is_used_once)', a, '#b'), ('ishr', c, b)), ('ishr', (op, a, c), b)),
+@@ -1557,11 +1567,6 @@ optimizations.extend([
+     (('ushr', a, ('ishl(is_used_once)', ('iand', b, 3), '#c(uint)')),
+      ('ushr', a, ('ishl', b, c)),
+      when('c == (util_logbase2(a->bit_size) - 2)')),
+-
+-    (('ishr', ('ishl', ('extract_u8', a, b), '#c(uint)'), c), ('extract_u8', a, b), when('c < (a->bit_size - 8)')),
+-    (('ishr', ('ishl', ('extract_i8', a, b), '#c(uint)'), c), ('extract_i8', a, b), when('c <= (a->bit_size - 8)')),
+-    (('ishr', ('ishl', ('extract_u16', a, b), '#c(uint)'), c), ('extract_u16', a, b), when('c < (a->bit_size - 16)')),
+-    (('ishr', ('ishl', ('extract_i16', a, b), '#c(uint)'), c), ('extract_i16', a, b), when('c <= (a->bit_size - 16)')),
+ ])
+ 
+ optimizations.extend([
+@@ -1956,18 +1961,34 @@ optimizations.extend([
+    (('uror@32', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b))), '!options->has_rotate32'),
+    (('uror@64', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b)))),
+ 
+-   (('bitfield_select', 0xff000000, ('ishl', 'b@32', 24), ('ushr', a, 8)), ('shfr', b, a, 8), 'options->has_shfr32'),
+-   (('bitfield_select', 0xffff0000, ('ishl', 'b@32', 16), ('extract_u16', a, 1)), ('shfr', b, a, 16), 'options->has_shfr32'),
+-   (('bitfield_select', 0xffffff00, ('ishl', 'b@32', 8), ('extract_u8', a, 3)), ('shfr', b, a, 24), 'options->has_shfr32'),
+-   (('bitfield_select', 0x00ffffff, ('ushr', a, 8), ('ishl', 'b@32', 24)), ('shfr', b, a, 8), 'options->has_shfr32'),
+-   (('bitfield_select', 0x0000ffff, ('extract_u16', a, 1), ('ishl', 'b@32', 16)), ('shfr', b, a, 16), 'options->has_shfr32'),
+-   (('bitfield_select', 0x000000ff, ('extract_u8', a, 3), ('ishl', 'b@32', 8)), ('shfr', b, a, 24), 'options->has_shfr32'),
+-   (('ior', ('ishl', 'b@32', 24), ('ushr', a, 8)), ('shfr', b, a, 8), 'options->has_shfr32'),
+-   (('ior', ('ishl', 'b@32', 16), ('extract_u16', a, 1)), ('shfr', b, a, 16), 'options->has_shfr32'),
+-   (('ior', ('ishl', 'b@32', 8), ('extract_u8', a, 3)), ('shfr', b, a, 24), 'options->has_shfr32'),
++   (('bitfield_select@32', '#e(uint,is_const_bfm)', ('ishl', b, '#c(uint)'), ('ushr', a, '#d(uint)')),
++    ('shfr', b, a, d),  'options->has_shfr32',
++    when('(c & 0x1f) + (d & 0x1f) == 32 && (e & 0x80000000) != 0 && util_bitcount64(e) == d')),
++
++   (('bitfield_select@32', '#e(uint,is_const_bfm)', ('ushr', a, '#d(uint)'), ('ishl', b, '#c(uint)')),
++    ('shfr', b, a, d), 'options->has_shfr32',
++    when('(c & 0x1f) + (d & 0x1f) == 32 && (e & 0x1) != 0 && util_bitcount64(e) == c')),
++
++   (('bitfield_select@32', '#e(uint,is_const_bfm)', ('ishr', a, '#d(uint)'), ('ishl', b, '#c(uint)')),
++    ('shfr', b, a, d), 'options->has_shfr32',
++    when('(c & 0x1f) + (d & 0x1f) == 32 && (e & 0x1) != 0 && util_bitcount64(e) == c')),
++
++   (('ior@32', ('ishl', b, '#c(uint)'), ('ushr', a, '#d(uint)')),
++    ('shfr', b, a, d),  'options->has_shfr32',
++    when('(c & 0x1f) + (d & 0x1f) == 32')),
++
++   (('iadd@32', ('ishl', b, '#c(uint)'), ('ushr', a, '#d(uint)')),
++    ('shfr', b, a, d),  'options->has_shfr32',
++    when('(c & 0x1f) + (d & 0x1f) == 32')),
++
++   (('ixor@32', ('ishl', b, '#c(uint)'), ('ushr', a, '#d(uint)')),
++    ('shfr', b, a, d),  'options->has_shfr32',
++    when('(c & 0x1f) + (d & 0x1f) == 32')),
++
+    (('bcsel', ('ieq', ('iand', c, 0x1f), 0), a, ('ior', ('ishl', 'b@32', ('ineg', c)), ('ushr@32', a, c))), ('shfr', b, a, c), 'options->has_shfr32'),
+    (('bcsel', ('ine', ('iand', c, 0x1f), 0), ('ior', ('ishl', 'b@32', ('ineg', c)), ('ushr@32', a, c)), a), ('shfr', b, a, c), 'options->has_shfr32'),
+    (('ior', ('ishl', 'a@32', ('ineg', b)), ('ushr@32', a, b)), ('shfr', a, a, b), 'options->has_shfr32 && !options->has_rotate32'),
++   (('ior', ('ishl', 'a@32', b), ('ushr@32', a, ('ineg', b))), ('shfr', a, a, ('ineg', b)), 'options->has_shfr32 && !options->has_rotate32'),
+ 
+    # bfi(X, a, b) = (b & ~X) | (a & X)
+    # If X = ~0: (b & 0) | (a & 0xffffffff) = a
+@@ -2270,88 +2291,10 @@ optimizations.extend([
+              ('ieq', ('unpack_32_2x16_split_y', a), '#c')),
+     ('ieq', a, ('pack_32_2x16_split', b, c))),
+ 
+-   # Byte extraction
+-   (('ushr', 'a@16',  8), ('extract_u8', a, 1), '!options->lower_extract_byte'),
+-   (('ushr', 'a@32', 24), ('extract_u8', a, 3), '!options->lower_extract_byte'),
+-   (('ushr', 'a@64', 56), ('extract_u8', a, 7), '!options->lower_extract_byte'),
+-   (('ishr', 'a@16',  8), ('extract_i8', a, 1), '!options->lower_extract_byte'),
+-   (('ishr', 'a@32', 24), ('extract_i8', a, 3), '!options->lower_extract_byte'),
+-   (('ishr', 'a@64', 56), ('extract_i8', a, 7), '!options->lower_extract_byte'),
+-   (('iand', 0xff, a), ('extract_u8', a, 0), '!options->lower_extract_byte'),
+-   (('ishr', ('iand',  a, '#b(uint)'), '#c(uint)'), ('extract_u8', a, ('ushr', c, 3)), '!options->lower_extract_byte',
+-     when('c < (a->bit_size - 8) && (c % 8) == 0 && b == (0xffull << c)'), TestStatus.UNSUPPORTED),
+-
+-   # Common pattern in many Vulkan CTS tests that read 8-bit integers from a
+-   # storage buffer.
+-   (('u2u8', ('extract_u16', a, 1)), ('u2u8', ('extract_u8', a, 2)), '!options->lower_extract_byte'),
+-   (('u2u8', ('ushr', a, 8)), ('u2u8', ('extract_u8', a, 1)), '!options->lower_extract_byte'),
+-
+-   # Common pattern after lowering 8-bit integers to 16-bit.
+-   (('i2i16', ('u2u8', ('extract_u8', a, b))), ('u2u16', ('extract_i8', a, b))),
+-   (('u2u16', ('u2u8', ('extract_u8', a, b))), ('u2u16', ('extract_u8', a, b))),
+-
+-   (('ubfe', a,  0, 8), ('extract_u8', a, 0), '!options->lower_extract_byte'),
+-   (('ubfe', a,  8, 8), ('extract_u8', a, 1), '!options->lower_extract_byte'),
+-   (('ubfe', a, 16, 8), ('extract_u8', a, 2), '!options->lower_extract_byte'),
+-   (('ubfe', a, 24, 8), ('extract_u8', a, 3), '!options->lower_extract_byte'),
+-   (('ibfe', a,  0, 8), ('extract_i8', a, 0), '!options->lower_extract_byte'),
+-   (('ibfe', a,  8, 8), ('extract_i8', a, 1), '!options->lower_extract_byte'),
+-   (('ibfe', a, 16, 8), ('extract_i8', a, 2), '!options->lower_extract_byte'),
+-   (('ibfe', a, 24, 8), ('extract_i8', a, 3), '!options->lower_extract_byte'),
+-
+-   (('extract_u8', ('extract_i8', a, b), 0), ('extract_u8', a, b)),
+-   (('extract_u8', ('extract_u8', a, b), 0), ('extract_u8', a, b)),
+-
+-   # The extract_X8(a & 0xff) patterns aren't included because the iand will
+-   # already be converted to extract_u8.
+-   (('extract_i8', ('iand', a, 0x0000ff00), 1), ('extract_i8', a, 1)),
+-   (('extract_i8', ('iand', a, 0x00ff0000), 2), ('extract_i8', a, 2)),
+-   (('extract_i8', ('iand', a, 0xff000000), 3), ('extract_i8', a, 3)),
+-
+-   (('extract_u8', ('iand', a, 0x0000ff00), 1), ('extract_u8', a, 1)),
+-   (('extract_u8', ('iand', a, 0x00ff0000), 2), ('extract_u8', a, 2)),
+-   (('extract_u8', ('iand', a, 0xff000000), 3), ('extract_u8', a, 3)),
+-
+-   (('ior', ('bcsel', ('ieq', ('iand', a, 0x00000080), 0), 0, ~0xff), ('extract_u8', a, 0)), ('extract_i8', a, 0)),
+-   (('ior', ('bcsel', ('ieq', ('iand', a, 0x00008000), 0), 0, ~0xff), ('extract_u8', a, 1)), ('extract_i8', a, 1)),
+-   (('ior', ('bcsel', ('ieq', ('iand', a, 0x00800000), 0), 0, ~0xff), ('extract_u8', a, 2)), ('extract_i8', a, 2)),
+-   (('ior', ('bcsel', ('ige',          'a@32',         0), 0, ~0xff), ('extract_u8', a, 3)), ('extract_i8', a, 3)),
+-   (('ior', ('bcsel', ('ine', ('iand', a, 0x00000080), 0), ~0xff, 0), ('extract_u8', a, 0)), ('extract_i8', a, 0)),
+-   (('ior', ('bcsel', ('ine', ('iand', a, 0x00008000), 0), ~0xff, 0), ('extract_u8', a, 1)), ('extract_i8', a, 1)),
+-   (('ior', ('bcsel', ('ine', ('iand', a, 0x00800000), 0), ~0xff, 0), ('extract_u8', a, 2)), ('extract_i8', a, 2)),
+-   (('ior', ('bcsel', ('ilt',          'a@32',         0), ~0xff, 0), ('extract_u8', a, 3)), ('extract_i8', a, 3)),
+-
+-   (('extract_i8', ('extract_i16', a, 1), 0), ('extract_i8', a, 2)),
+-   (('extract_i8', ('extract_i16', a, 1), 1), ('extract_i8', a, 3)),
+-   (('extract_i8', ('extract_u16', a, 1), 0), ('extract_i8', a, 2)),
+-   (('extract_i8', ('extract_u16', a, 1), 1), ('extract_i8', a, 3)),
+-   (('extract_u8', ('extract_i16', a, 1), 0), ('extract_u8', a, 2)),
+-   (('extract_u8', ('extract_i16', a, 1), 1), ('extract_u8', a, 3)),
+-   (('extract_u8', ('extract_u16', a, 1), 0), ('extract_u8', a, 2)),
+-   (('extract_u8', ('extract_u16', a, 1), 1), ('extract_u8', a, 3)),
+-
+-   (('iand', ('extract_u8',  a, 0), '#b'), ('iand', a, ('iand', b, 0x00ff))),
+-   (('iand', ('extract_u16', a, 0), '#b'), ('iand', a, ('iand', b, 0xffff))),
+-
+-   (('ieq', ('iand', ('extract_u8',  a, '#b'), '#c'), 0), ('ieq', ('iand', a, ('ishl', ('iand', c, 0x00ff), ('imul', b,  8))), 0)),
+-   (('ine', ('iand', ('extract_u8',  a, '#b'), '#c'), 0), ('ine', ('iand', a, ('ishl', ('iand', c, 0x00ff), ('imul', b,  8))), 0)),
+-   (('ieq', ('iand', ('extract_u16(is_used_once)', a, '#b'), '#c'), 0), ('ieq', ('iand', a, ('ishl', ('iand', c, 0xffff), ('imul', b, 16))), 0)),
+-   (('ine', ('iand', ('extract_u16(is_used_once)', a, '#b'), '#c'), 0), ('ine', ('iand', a, ('ishl', ('iand', c, 0xffff), ('imul', b, 16))), 0)),
++   (('u2u8', ('iand', a, 0xff)), ('u2u8', a)),
+ 
+-    # Word extraction
+-   (('ushr', ('ishl', 'a@32', 16), 16), ('extract_u16', a, 0), '!options->lower_extract_word'),
+-   (('ushr', 'a@32', 16), ('extract_u16', a, 1), '!options->lower_extract_word'),
+-   (('ishr', ('ishl', 'a@32', 16), 16), ('extract_i16', a, 0), '!options->lower_extract_word'),
+-   (('ishr', 'a@32', 16), ('extract_i16', a, 1), '!options->lower_extract_word'),
+-   (('iand', 0xffff, a), ('extract_u16', a, 0), '!options->lower_extract_word'),
+-
+-   (('ubfe', a,  0, 16), ('extract_u16', a, 0), '!options->lower_extract_word'),
+-   (('ubfe', a, 16, 16), ('extract_u16', a, 1), '!options->lower_extract_word'),
+-   (('ibfe', a,  0, 16), ('extract_i16', a, 0), '!options->lower_extract_word'),
+-   (('ibfe', a, 16, 16), ('extract_i16', a, 1), '!options->lower_extract_word'),
+-
+-   (('u2u32', ('unpack_32_2x16_split_x', a)), ('extract_u16', a, 0), '!options->lower_extract_word'),
+-   (('u2u32', ('unpack_32_2x16_split_y', a)), ('extract_u16', a, 1), '!options->lower_extract_word'),
++   (('u2u32', ('u2u8', 'a@32')),  ('iand', a, 0xff)),
++   (('u2u32', ('u2u16', 'a@32')), ('iand', a, 0xffff)),
+ 
+    # Packing a u8vec4 to write to an SSBO.
+    (('ior', ('ishl', ('u2u32', 'a@8'), 24), ('ior', ('ishl', ('u2u32', 'b@8'), 16), ('ior', ('ishl', ('u2u32', 'c@8'), 8), ('u2u32', 'd@8')))),
+@@ -2372,24 +2315,6 @@ optimizations.extend([
+    (('ior', ('u2u16', ('unpack_32_4x8.z', a)), ('ishl', ('u2u16', ('unpack_32_4x8.w', a)), 8)),
+     ('unpack_32_2x16_split_y', a), '!options->lower_unpack_32_2x16_split'),
+ 
+-   # Prefer 16bit unpack/extract because it's easier to vectorize
+-   (('i2i16', ('unpack_32_4x8(xz_components_unused).y', a)), ('extract_i8', ('unpack_32_2x16.x', a), 1), '!options->lower_extract_byte'),
+-   (('i2i16', ('unpack_32_4x8(xz_components_unused).w', a)), ('extract_i8', ('unpack_32_2x16.y', a), 1), '!options->lower_extract_byte'),
+-
+-   (('extract_u16', ('extract_i16', a, b), 0), ('extract_u16', a, b)),
+-   (('extract_u16', ('extract_u16', a, b), 0), ('extract_u16', a, b)),
+-
+-   # Downcast followed by upcast
+-   (('u2u32', ('u2u8', 'a@32')), ('extract_u8', a, 0), '!options->lower_extract_byte'),
+-   (('i2i32', ('u2u8', 'a@32')), ('extract_i8', a, 0), '!options->lower_extract_byte'),
+-   (('u2u32', ('u2u16', 'a@32')), ('extract_u16', a, 0), '!options->lower_extract_word'),
+-   (('i2i32', ('u2u16', 'a@32')), ('extract_i16', a, 0), '!options->lower_extract_word'),
+-
+-   # The extract_X16(a & 0xff) patterns aren't included because the iand will
+-   # already be converted to extract_u8.
+-   (('extract_i16', ('iand', a, 0x00ff0000), 1), ('extract_u8', a, 2), '!options->lower_extract_byte'), # extract_u8 is correct
+-   (('extract_u16', ('iand', a, 0x00ff0000), 1), ('extract_u8', a, 2), '!options->lower_extract_byte'),
+-
+    # Lower pack/unpack
+    (('pack_64_2x32_split', a, b), ('ior', ('u2u64', a), ('ishl', ('u2u64', b), 32)), 'options->lower_pack_64_2x32_split'),
+    (('pack_32_2x16_split', a, b), ('ior', ('u2u32', a), ('ishl', ('u2u32', b), 16)), 'options->lower_pack_32_2x16_split || options->lower_pack_split'),
+@@ -2408,8 +2333,7 @@ optimizations.extend([
+    (('unpack_32_2x16_split_y', ('iand', a, 0xffff0000)), ('unpack_32_2x16_split_y', a)),
+    (('unpack_64_2x32_split_y', ('iand', a, 0xffffffff00000000)), ('unpack_64_2x32_split_y', a)),
+ 
+-   (('unpack_32_2x16_split_x', ('extract_u16', a, 0)), ('unpack_32_2x16_split_x', a)),
+-   (('unpack_32_2x16_split_x', ('extract_u16', a, 1)), ('unpack_32_2x16_split_y', a)),
++   (('unpack_32_2x16_split_x', ('ushr', a, 16)), ('unpack_32_2x16_split_y', a)),
+ 
+    # Optimize half packing
+    (('ishl', ('pack_half_2x16', ('vec2', a, 0)), 16), ('pack_half_2x16', ('vec2', 0, a))),
+@@ -2422,11 +2346,9 @@ optimizations.extend([
+ 
+    (('ishl', ('pack_half_2x16_split', a, 0), 16), ('pack_half_2x16_split', 0, a)),
+    (('ushr', ('pack_half_2x16_split', 0, a), 16), ('pack_half_2x16_split', a, 0)),
+-   (('extract_u16', ('pack_half_2x16_split', 0, a), 1), ('pack_half_2x16_split', a, 0)),
+ 
+    (('ishl', ('pack_half_2x16_rtz_split', a, 0), 16), ('pack_half_2x16_rtz_split', 0, a)),
+    (('ushr', ('pack_half_2x16_rtz_split', 0, a), 16), ('pack_half_2x16_rtz_split', a, 0)),
+-   (('extract_u16', ('pack_half_2x16_rtz_split', 0, a), 1), ('pack_half_2x16_rtz_split', a, 0)),
+ 
+    (('iadd', ('pack_half_2x16_split', a, 0), ('pack_half_2x16_split', 0, b)), ('pack_half_2x16_split', a, b)),
+    (('ior',  ('pack_half_2x16_split', a, 0), ('pack_half_2x16_split', 0, b)), ('pack_half_2x16_split', a, b)),
+@@ -2450,17 +2372,8 @@ optimizations.extend([
+    # 0x0f << 3 == 0x78, so that's already the maximum possible value.
+    (('umin', ('ishl', ('iand', a, 0xf), 3), 0x78), ('ishl', ('iand', a, 0xf), 3)),
+ 
+-   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 0), ('i2i', a)),
+-   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 1), ('i2i', b)),
+-   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 2), ('i2i', c)),
+-   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 3), ('i2i', d)),
+-   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 0), ('u2u', a)),
+-   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 1), ('u2u', b)),
+-   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 2), ('u2u', c)),
+-   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 3), ('u2u', d)),
+-
+-   (('unpack_32_2x16', ('extract_u16', a, 0)), ('vec2', ('unpack_32_2x16.x', a), 0)),
+-   (('unpack_32_2x16', ('extract_u16', a, 1)), ('vec2', ('unpack_32_2x16.y', a), 0)),
++   (('unpack_32_2x16', ('iand', a, 0xffff)), ('vec2', ('unpack_32_2x16.x', a), 0)),
++   (('unpack_32_2x16', ('ushr', a, 16)), ('vec2', ('unpack_32_2x16.y', a), 0)),
+ 
+    # Reduce intermediate precision with int64.
+    (('u2u32', ('iadd(is_used_once)', 'a@64', b)),
+@@ -2493,17 +2406,6 @@ optimizations.extend([
+    (('u2u16', ('ushr', ('ior', ('ishl', a, 16), ('u2u32', 'b@16')), 16)), ('u2u16', a)),
+ ])
+ 
+-# After the extract patterns above trigger, there will be patterns like those below.
+-for extract_op, bit_size in (('extract_u8', 8), ('extract_i8', 8), ('extract_u16', 16), ('extract_i16', 16)):
+-   optimizations.extend([
+-      ((extract_op, ('ushr', a, '#b(uint)'), '#c(uint)'), (extract_op, a, ('iadd', c, ('udiv', b, bit_size))),
+-       when(f'b % {bit_size} == 0 && c * {bit_size} + b < a->bit_size')),
+-      ((extract_op, ('ishr', a, '#b(uint)'), '#c(uint)'), (extract_op, a, ('iadd', c, ('udiv', b, bit_size))),
+-       when(f'b % {bit_size} == 0 && c * {bit_size} + b < a->bit_size')),
+-      ((extract_op, ('ishl', a, '#b(uint)'), '#c(uint)'), (extract_op, a, ('isub', c, ('udiv', b, bit_size))),
+-       when(f'b % {bit_size} == 0 && (int64_t)(c * {bit_size} - b) >= 0')),
+-   ])
+-
+ for op, repl in [('ieq', 'ieq'), ('ine', 'ine'),
+                  ('ult', 'ult'), ('ilt', 'ult'),
+                  ('uge', 'uge'), ('ige', 'uge')]:
+@@ -2620,9 +2522,8 @@ optimizations.extend([
+    (('find_lsb', ('bitfield_reverse', 'a@32')), ('ufind_msb_rev', a), 'options->has_find_msb_rev'),
+    (('ufind_msb_rev', ('bitfield_reverse', 'a@32')), ('find_lsb', a), '!options->lower_find_lsb'),
+ 
+-   (('ifind_msb', ('extract_u8', a, b)),  ('ufind_msb', ('extract_u8', a, b))),
+-   (('ifind_msb', ('extract_u16', a, b)), ('ufind_msb', ('extract_u16', a, b))),
+-   (('ifind_msb', ('imax', a, 1)),        ('ufind_msb', ('imax', a, 1))),
++   (('ifind_msb', ('iand', a, '#b(uint)')), ('ufind_msb', ('iand', a, b)), when('b <= u_intN_max(a->bit_size)')),
++   (('ifind_msb', ('imax', a, '#b(int)')),  ('ufind_msb', ('imax', a, b)), when('b >= 0')),
+ 
+    (('fmul', ('bcsel(is_used_once)', c, -1.0, 1.0), b), ('bcsel', c, ('fneg', b), ('fcanonicalize', b))),
+    (('fmul', ('bcsel(is_used_once)', c, 1.0, -1.0), b), ('bcsel', c, ('fcanonicalize', b), ('fneg', b))),
+@@ -2813,7 +2714,7 @@ optimizations.extend([
+    (('ieq', ('iand(is_used_once)', ('ushr', a, '#b'), '#c'), 0), ('ieq', ('iand', a, ('ishl', c, b)), 0)),
+    (('ieq', ('iand(is_used_once)', ('ishl', a, '#b'), '#c'), 0), ('ieq', ('iand', a, ('ushr', c, b)), 0)),
+ 
+-   (('ibfe', ('iadd', -128, ('extract_u8', a, b)), 0, 9), ('iadd', -128, ('extract_u8', a, b))),
++   (('ibfe', ('iadd', -128, ('iand', a, 0xff)), 0, 9), ('iadd', -128, ('iand', a, 0xff))),
+ 
+    (('ifind_msb', 'value'),
+     ('ufind_msb', ('ixor', 'value', ('ishr', 'value', 31))),
+@@ -2866,26 +2767,6 @@ optimizations.extend([
+     ('ufind_msb', ('u2u32', ('iand', 'value', ('ineg', 'value')))),
+     'options->lower_find_lsb'),
+ 
+-   # Shift the field to the top of the value, then arithmetic-shift it back
+-   # down.
+-   (('extract_i8', a, 'b@32'),
+-    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -8), ('imul', b, 8))),
+-     ('iadd', get_bit_size(a), -8)),
+-    'options->lower_extract_byte'),
+-
+-   (('extract_u8', a, 'b@32'),
+-    ('iand', ('ushr', a, ('imul', b, 8)), 0xff),
+-    'options->lower_extract_byte'),
+-
+-   (('extract_i16', a, 'b@32'),
+-    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -16), ('imul', b, 16))),
+-     ('iadd', get_bit_size(a), -16)),
+-    'options->lower_extract_word'),
+-
+-   (('extract_u16', a, 'b@32'),
+-    ('iand', ('ushr', a, ('imul', b, 16)), 0xffff),
+-    'options->lower_extract_word'),
+-
+     (('pack_unorm_2x16', 'v'),
+      ('ior',
+         ('f2u32(vec2).x', ('fround_even', ('fmul', ('fsat', 'v'), 65535.0))),
+@@ -2966,23 +2847,6 @@ optimizations.extend([
+                                            127.0))),
+      'options->lower_unpack_snorm_4x8'),
+ 
+-    # f2u32(fmul(unpack_*norm_*)). These are exact replacements.
+-    # 0x37800080 = 1.0 / 65535.0
+-    # 0x3b808081 = 1.0 / 255.0
+-    # 0x38000100 = 1.0 / 32767.0
+-    # 0x3c010204 = 1.0 / 127.0
+-    (('f2u32', ('fmul', ('fmul', ('u2f32', ('extract_u16', 'a@32', b)), 0x37800080), 65535.0)),
+-     ('extract_u8', a, b),
+-     '!nir_is_rounding_mode_rtz(info->float_controls_execution_mode, 32)'),
+-    (('f2u32', ('fmul', ('fmul', ('u2f32', ('extract_u8', 'a@32', b)), 0x3b808081), 255.0)),
+-     ('extract_u8', a, b)),
+-    (('f2u32', ('fmul', ('fmin', 1.0, ('fmax', -1.0, ('fmul', ('i2f32', ('extract_i16', 'a@32', b)), 0x38000100))), 32767.0)),
+-     ('imax', ('extract_i16', a, b), -32767),
+-     '!nir_is_rounding_mode_rtz(info->float_controls_execution_mode, 32)'),
+-    (('f2u32', ('fmul', ('fmin', 1.0, ('fmax', -1.0, ('fmul', ('i2f32', ('extract_i8', 'a@32', b)), 0x3c010204))), 127.0)),
+-     ('imax', ('extract_i8', a, b), -127),
+-     '!nir_is_rounding_mode_rtz(info->float_controls_execution_mode, 32)'),
+-
+    (('pack_half_2x16_split', 'a@32', 'b@32'),
+     ('ior', ('ishl', ('u2u32', ('f2f16', b)), 16), ('u2u32', ('f2f16', a))),
+     'options->lower_pack_split'),
+@@ -3022,20 +2886,12 @@ optimizations.extend([
+    (('umul24_relaxed', a, b), ('imul', a, b), '!options->has_mul24_relaxed && !options->has_umul24'),
+ 
+    (('imad24_ir3', a, b, 0), ('imul24', a, b)),
+-   (('imad24_ir3', a, 0, c), (c)),
+-   (('imad24_ir3', a, 1, c), ('iadd', a, c)), # this is not correct -- a's sign extension gets dropped.
++   (('imad24_ir3', a, 0, c), c),
+ 
+    # if first two srcs are const, crack apart the imad so constant folding
+    # can clean up the imul:
+-   # TODO ffma should probably get a similar rule:
+    (('imad24_ir3', '#a', '#b', c), ('iadd', ('imul24', a, b), c)),
+-
+-   # These will turn 24b address/offset calc back into 32b shifts, but
+-   # it should be safe to get back some of the bits of precision that we
+-   # already decided were no necessary:
+-   (('imul24', a, '#b@32(is_pos_power_of_two)'), ('ishl', a, ('find_lsb', b)), '!options->lower_bitops'),
+-   (('imul24', a, '#b@32(is_neg_power_of_two)'), ('ineg', ('ishl', a, ('find_lsb', ('iabs', b)))), '!options->lower_bitops'),
+-   (('imul24', a, 0), (0)),
++   (('imul24', a, 0), 0),
+ 
+    (('imul_high@16', a, b), ('u2u16', ('ishr', ('imul24_relaxed', ('i2i32', a), ('i2i32', b)), 16)), 'options->lower_mul_high16'),
+    (('umul_high@16', a, b), ('u2u16', ('ushr', ('umul24_relaxed', ('u2u32', a), ('u2u32', b)), 16)), 'options->lower_mul_high16'),
+@@ -3052,6 +2908,36 @@ optimizations.extend([
+     'options->vectorize_vec2_16bit && !options->lower_usub_sat'),
+ ])
+ 
++# f2u32(fmul(unpack_*norm_*)). Only the UNORM8 replacement is exact.
++# 0x37800080 = 1.0 / 65535.0
++# 0x3b808081 = 1.0 / 255.0
++# 0x38000100 = 1.0 / 32767.0
++# 0x3c010204 = 1.0 / 127.0
++for src in [('iand', 'a@32', 0xffff), ('ubfe', a, b, 16), ('ushr', 'a@32', 16)]:
++   optimizations += [
++      (('~f2u32', ('fmul', ('fmul', ('u2f32', src), 0x37800080), 65535.0)), src),
++   ]
++
++for src in [('iand', 'a@32', 0xff), ('ubfe', a, b, 8), ('ushr', 'a@32', 24)]:
++   optimizations += [
++      (('f2u32', ('fmul', ('fmul', ('u2f32', src), 0x37800080), 65535.0)), src),
++      (('f2u32', ('fmul', ('fmul', ('u2f32', src), 0x3b808081), 255.0)), src),
++   ]
++
++for src in [('ibfe', a, b, 16), ('ishr', 'a@32', 16)]:
++   optimizations += [
++      (('~f2i32', ('fmul', ('fmin', 1.0, ('fmax', -1.0, ('fmul', ('i2f32', src), 0x38000100))), 32767.0)),
++       ('imax', src, -32767)),
++   ]
++
++for src in [('ibfe', a, b, 8), ('ishr', 'a@32', 24)]:
++   optimizations += [
++      (('~f2i32', ('fmul', ('fmin', 1.0, ('fmax', -1.0, ('fmul', ('i2f32', src), 0x38000100))), 32767.0)),
++       ('imax', src, -32767)),
++      (('~f2i32', ('fmul', ('fmin', 1.0, ('fmax', -1.0, ('fmul', ('i2f32', src), 0x3c010204))), 127.0)),
++        ('imax', src, -127)),
++   ]
++
+ for bit_size in [8, 16, 32, 64]:
+    cond = '!options->lower_uadd_sat'
+    if bit_size == 64:
+@@ -3353,42 +3239,6 @@ optimizations += [
+     'true', TestStatus.UNSUPPORTED),
+ ]
+ 
+-# Some operations such as iadd have the property that the bottom N bits of the
+-# output only depends on the bottom N bits of each of the inputs so we can
+-# remove casts
+-for N in [16, 32]:
+-    for M in [8, 16]:
+-        if M >= N:
+-            continue
+-
+-        aN = 'a@' + str(N)
+-        u2uM = 'u2u{0}'.format(M)
+-
+-        for x in ['u', 'i']:
+-            x2xN = '{0}2{0}{1}'.format(x, N)
+-            extract_xM = 'extract_{0}{1}'.format(x, M)
+-
+-            x2xN_M_bits = '{0}(only_lower_{1}_bits_used)'.format(x2xN, M)
+-            extract_xM_M_bits = \
+-                '{0}(only_lower_{1}_bits_used)'.format(extract_xM, M)
+-            optimizations += [
+-                ((x2xN_M_bits, (u2uM, aN)), a),
+-                ((extract_xM_M_bits, aN, 0), a),
+-            ]
+-
+-            bcsel_M_bits = 'bcsel(only_lower_{0}_bits_used)'.format(M)
+-            optimizations += [
+-                ((bcsel_M_bits, c, (x2xN, (u2uM, aN)), b), ('bcsel', c, a, b)),
+-                ((bcsel_M_bits, c, (extract_xM, aN, 0), b), ('bcsel', c, a, b)),
+-            ]
+-
+-            for op in ['iadd', 'imul', 'iand', 'ior', 'ixor']:
+-                op_M_bits = '{0}(only_lower_{1}_bits_used)'.format(op, M)
+-                optimizations += [
+-                    ((op_M_bits, (x2xN, (u2uM, aN)), b), (op, a, b)),
+-                    ((op_M_bits, (extract_xM, aN, 0), b), (op, a, b)),
+-                ]
+-
+ # Match some manual extract_u8's seen in llama.cpp
+ for shift in [0, 8, 16, 24]:
+     mask = ('iand', 'a@32', 0x0f0f0f0f)
+@@ -3522,12 +3372,6 @@ for or_op in ['ior', 'ixor', 'iadd']:
+        # Only bitfield_select can be used for the non constant case, because it doesn't shift.
+        ((or_op, ('iand', a, b), ('iand', ('inot', a), c)), ('bitfield_select', a, b, c), 'options->has_bitfield_select'),
+ 
+-       # extracts are special iands
+-       ((or_op, ('extract_u8', a, 0), ('iand', b, ~0xff)), ('bitfield_select', 0xff, a, b), 'options->has_bitfield_select'),
+-       ((or_op, ('extract_u16', a, 0), ('iand', b, ~0xffff)), ('bitfield_select', 0xffff, a, b), 'options->has_bitfield_select'),
+-       ((f'{or_op}@32', ('extract_u8', a, 0), ('iand', b, ~0xff)), ('bfi', 0xff, a, b), 'options->has_bfi'),
+-       ((f'{or_op}@32', ('extract_u16', a, 0), ('iand', b, ~0xffff)), ('bfi', 0xffff, a, b), 'options->has_bfi'),
+-
+        ((or_op, ('iand', '#a(uint)', b), ('iand', '#c(uint)', d)), ('bitfield_select', a, b, d), 'options->has_bitfield_select',
+         when('(a ^ c) == u_uintN_max(b->bit_size)')),
+        ((f'{or_op}@32', ('iand', '#a(uint)', b), ('iand', '#c(uint)', d)), ('bfi', a, b, d), 'options->has_bfi',
+@@ -3556,8 +3400,16 @@ optimizations += [
+ def vkd3d_proton_msad():
+    pattern = None
+    for i in range(4):
+-      ref = ('extract_u8', 'a@32', i)
+-      src = ('extract_u8', 'b@32', i)
++      if i == 0:
++         ref = ('iand', 'a@32', 0xff)
++         src = ('iand', 'b@32', 0xff)
++      elif i < 3:
++         ref = ('ubfe', a, i * 8, 8)
++         src = ('ubfe', b, i * 8, 8)
++      else:
++         ref = ('ushr', a, 24)
++         src = ('ushr', b, 24)
++
+       sad = ('iabs', ('iadd', ref, ('ineg', src)))
+       msad = ('bcsel', ('ieq', ref, 0), 0, sad)
+       if pattern == None:
+@@ -4128,14 +3980,13 @@ late_optimizations.extend([
+                            0.0))), 'options->lower_fround_even'),
+ 
+    # b = 2, c = -1 and variants are common for expanding values stored in a
+-   # texture from [0,1] to [-1,1]. The addition of the `isnormal(c)` clause
+-   # causes the unit tests to be unsupported (instead of passing).
+-   (('~ffma@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c),          a ), '!options->lower_flrp32', when('isnormal(c) && b == -2.0 * c'), TestStatus.UNSUPPORTED),
+-   (('~ffma@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c), ('fneg', a)), '!options->lower_flrp32', when('isnormal(c) && b ==  2.0 * c'), TestStatus.UNSUPPORTED),
+-   (('~fmad@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c),          a ), '!options->lower_flrp32', when('isnormal(c) && b == -2.0 * c'), TestStatus.UNSUPPORTED),
+-   (('~fmad@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c), ('fneg', a)), '!options->lower_flrp32', when('isnormal(c) && b ==  2.0 * c'), TestStatus.UNSUPPORTED),
+-   (('~fadd@32', ('fmul(is_used_once)', a, '#b(float)'), '#c(float)'), ('flrp', c, ('fneg', c),          a ), '!options->lower_flrp32', when('isnormal(c) && b == -2.0 * c'), TestStatus.UNSUPPORTED),
+-   (('~fadd@32', ('fmul(is_used_once)', a, '#b(float)'), '#c(float)'), ('flrp', c, ('fneg', c), ('fneg', a)), '!options->lower_flrp32', when('isnormal(c) && b ==  2.0 * c'), TestStatus.UNSUPPORTED),
++   # texture from [0,1] to [-1,1].
++   (('~ffma@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c),          a ), '!options->lower_flrp32', when('isnormal(c) && b == -2.0 * c')),
++   (('~ffma@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c), ('fneg', a)), '!options->lower_flrp32', when('isnormal(c) && b ==  2.0 * c')),
++   (('~fmad@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c),          a ), '!options->lower_flrp32', when('isnormal(c) && b == -2.0 * c')),
++   (('~fmad@32', a, '#b(float)', '#c(float)'), ('flrp', c, ('fneg', c), ('fneg', a)), '!options->lower_flrp32', when('isnormal(c) && b ==  2.0 * c')),
++   (('~fadd@32', ('fmul(is_used_once)', a, '#b(float)'), '#c(float)'), ('flrp', c, ('fneg', c),          a ), '!options->lower_flrp32', when('isnormal(c) && b == -2.0 * c')),
++   (('~fadd@32', ('fmul(is_used_once)', a, '#b(float)'), '#c(float)'), ('flrp', c, ('fneg', c), ('fneg', a)), '!options->lower_flrp32', when('isnormal(c) && b ==  2.0 * c')),
+ 
+     # flrp(a, b, a)
+     # a*(1-a) + b*a
+@@ -4172,7 +4023,7 @@ late_optimizations.extend([
+    # Putting this in 'optimizations' interferes with the bcsel(a, op(b, c),
+    # op(b, d)) => op(b, bcsel(a, c, d)) transformations.  I do not know why.
+    (('bcsel@32', ('feq', ('fsqrt', 'a(is_a_number_not_negative)'), 0.0), intBitsToFloat(0x7f7fffff), ('frsq', a)),
+-    ('fmin', ('frsq', a), intBitsToFloat(0x7f7fffff))),
++    ('fmin(preserve_nan_inf)', ('frsq(preserve_nan_inf_sz)', ('fabs(preserve_nan_inf_sz)', a)), intBitsToFloat(0x7f7fffff))),
+ ])
+ 
+ # Things that look like DPH in the source shader may get expanded to
+@@ -4248,11 +4099,121 @@ late_optimizations.extend([
+    (('bcsel', True, a, b), a),
+    (('bcsel', False, a, b), b),
+ 
++   # CSE the shift when ubfe uses the same offset as ushr.
++   (('bcsel', a, ('ubfe(is_used_once)', b, c, '#d'), ('ushr', b, c)), ('bcsel', a, ('iand', ('ushr', b, c), ('bfm', d, 0)), ('ushr', b, c))),
++   (('bcsel', a, ('ushr', b, c), ('ubfe(is_used_once)', b, c, '#d')), ('bcsel', a, ('ushr', b, c), ('iand', ('ushr', b, c), ('bfm', d, 0)))),
++
+    (('extract_i8', ('extract_i8', a, b), 0), ('extract_i8', a, b)),
+    (('extract_i8', ('extract_u8', a, b), 0), ('extract_i8', a, b)),
+    (('extract_u8', ('extract_i8', a, b), 0), ('extract_u8', a, b)),
+    (('extract_u8', ('extract_u8', a, b), 0), ('extract_u8', a, b)),
+ 
++   # Byte extraction
++   (('ushr', 'a@16',  8), ('extract_u8', a, 1), '!options->lower_extract_byte'),
++   (('ushr', 'a@32', 24), ('extract_u8', a, 3), '!options->lower_extract_byte'),
++   (('ushr', 'a@64', 56), ('extract_u8', a, 7), '!options->lower_extract_byte && ((options->lower_int64_options & nir_lower_extract64) == 0)'),
++   (('ishr', 'a@16',  8), ('extract_i8', a, 1), '!options->lower_extract_byte'),
++   (('ishr', 'a@32', 24), ('extract_i8', a, 3), '!options->lower_extract_byte'),
++   (('ishr', 'a@64', 56), ('extract_i8', a, 7), '!options->lower_extract_byte && ((options->lower_int64_options & nir_lower_extract64) == 0)'),
++   (('iand', 0xff, a), ('extract_u8', a, 0), '!options->lower_extract_byte',
++     when('a->bit_size < 64 || ((options->lower_int64_options & nir_lower_extract64) == 0)')),
++   (('ishr', ('iand',  a, '#b(uint)'), '#c(uint)'), ('extract_u8', a, ('ushr', c, 3)), '!options->lower_extract_byte',
++     when('c < (a->bit_size - 8) && (c % 8) == 0 && b == (0xffull << c) && (a->bit_size < 64 || ((options->lower_int64_options & nir_lower_extract64) == 0))'),
++     TestStatus.UNSUPPORTED),
++
++   # Common pattern in many Vulkan CTS tests that read 8-bit integers from a
++   # storage buffer.
++   (('u2u8', ('extract_u16', a, 1)), ('u2u8', ('extract_u8', a, 2)), '!options->lower_extract_byte'),
++   (('u2u8', ('ushr', a, 8)), ('u2u8', ('extract_u8', a, 1)), '!options->lower_extract_byte',
++     when('a->bit_size < 64 || ((options->lower_int64_options & nir_lower_extract64) == 0)')),
++
++   (('ubfe', a,  0, 8), ('extract_u8', a, 0), '!options->lower_extract_byte'),
++   (('ubfe', a,  8, 8), ('extract_u8', a, 1), '!options->lower_extract_byte'),
++   (('ubfe', a, 16, 8), ('extract_u8', a, 2), '!options->lower_extract_byte'),
++   (('ubfe', a, 24, 8), ('extract_u8', a, 3), '!options->lower_extract_byte'),
++   (('ibfe', a,  0, 8), ('extract_i8', a, 0), '!options->lower_extract_byte'),
++   (('ibfe', a,  8, 8), ('extract_i8', a, 1), '!options->lower_extract_byte'),
++   (('ibfe', a, 16, 8), ('extract_i8', a, 2), '!options->lower_extract_byte'),
++   (('ibfe', a, 24, 8), ('extract_i8', a, 3), '!options->lower_extract_byte'),
++
++   # The extract_X8(a & 0xff) patterns aren't included because the iand will
++   # already be converted to extract_u8.
++   (('extract_i8', ('iand', a, 0x0000ff00), 1), ('extract_i8', a, 1)),
++   (('extract_i8', ('iand', a, 0x00ff0000), 2), ('extract_i8', a, 2)),
++   (('extract_i8', ('iand', a, 0xff000000), 3), ('extract_i8', a, 3)),
++
++   (('extract_u8', ('iand', a, 0x0000ff00), 1), ('extract_u8', a, 1)),
++   (('extract_u8', ('iand', a, 0x00ff0000), 2), ('extract_u8', a, 2)),
++   (('extract_u8', ('iand', a, 0xff000000), 3), ('extract_u8', a, 3)),
++
++   (('ior', ('bcsel', ('ieq', ('iand', a, 0x00000080), 0), 0, ~0xff), ('extract_u8', a, 0)), ('extract_i8', a, 0)),
++   (('ior', ('bcsel', ('ieq', ('iand', a, 0x00008000), 0), 0, ~0xff), ('extract_u8', a, 1)), ('extract_i8', a, 1)),
++   (('ior', ('bcsel', ('ieq', ('iand', a, 0x00800000), 0), 0, ~0xff), ('extract_u8', a, 2)), ('extract_i8', a, 2)),
++   (('ior', ('bcsel', ('ige',          'a@32',         0), 0, ~0xff), ('extract_u8', a, 3)), ('extract_i8', a, 3)),
++   (('ior', ('bcsel', ('ine', ('iand', a, 0x00000080), 0), ~0xff, 0), ('extract_u8', a, 0)), ('extract_i8', a, 0)),
++   (('ior', ('bcsel', ('ine', ('iand', a, 0x00008000), 0), ~0xff, 0), ('extract_u8', a, 1)), ('extract_i8', a, 1)),
++   (('ior', ('bcsel', ('ine', ('iand', a, 0x00800000), 0), ~0xff, 0), ('extract_u8', a, 2)), ('extract_i8', a, 2)),
++   (('ior', ('bcsel', ('ilt',          'a@32',         0), ~0xff, 0), ('extract_u8', a, 3)), ('extract_i8', a, 3)),
++
++   (('extract_i8', ('extract_i16', a, 1), 0), ('extract_i8', a, 2)),
++   (('extract_i8', ('extract_i16', a, 1), 1), ('extract_i8', a, 3)),
++   (('extract_i8', ('extract_u16', a, 1), 0), ('extract_i8', a, 2)),
++   (('extract_i8', ('extract_u16', a, 1), 1), ('extract_i8', a, 3)),
++   (('extract_u8', ('extract_i16', a, 1), 0), ('extract_u8', a, 2)),
++   (('extract_u8', ('extract_i16', a, 1), 1), ('extract_u8', a, 3)),
++   (('extract_u8', ('extract_u16', a, 1), 0), ('extract_u8', a, 2)),
++   (('extract_u8', ('extract_u16', a, 1), 1), ('extract_u8', a, 3)),
++
++   # Word extraction
++   (('ushr', ('ishl', 'a@32', 16), 16), ('extract_u16', a, 0), '!options->lower_extract_word'),
++   (('ushr', 'a@32', 16), ('extract_u16', a, 1), '!options->lower_extract_word'),
++   (('ishr', ('ishl', 'a@32', 16), 16), ('extract_i16', a, 0), '!options->lower_extract_word'),
++   (('ishr', 'a@32', 16), ('extract_i16', a, 1), '!options->lower_extract_word'),
++   (('iand', 0xffff, a), ('extract_u16', a, 0), '!options->lower_extract_word',
++    when('a->bit_size < 64 || ((options->lower_int64_options & nir_lower_extract64) == 0)')),
++
++   (('ubfe', a,  0, 16), ('extract_u16', a, 0), '!options->lower_extract_word'),
++   (('ubfe', a, 16, 16), ('extract_u16', a, 1), '!options->lower_extract_word'),
++   (('ibfe', a,  0, 16), ('extract_i16', a, 0), '!options->lower_extract_word'),
++   (('ibfe', a, 16, 16), ('extract_i16', a, 1), '!options->lower_extract_word'),
++
++   (('u2u32', ('unpack_32_2x16_split_x', a)), ('extract_u16', a, 0), '!options->lower_extract_word'),
++   (('u2u32', ('unpack_32_2x16_split_y', a)), ('extract_u16', a, 1), '!options->lower_extract_word'),
++
++   (('ishr', ('ishl', ('extract_u8', a, b), '#c(uint)'), c), ('extract_u8', a, b), when('c < (a->bit_size - 8)')),
++   (('ishr', ('ishl', ('extract_i8', a, b), '#c(uint)'), c), ('extract_i8', a, b), when('c <= (a->bit_size - 8)')),
++   (('ishr', ('ishl', ('extract_u16', a, b), '#c(uint)'), c), ('extract_u16', a, b), when('c < (a->bit_size - 16)')),
++   (('ishr', ('ishl', ('extract_i16', a, b), '#c(uint)'), c), ('extract_i16', a, b), when('c <= (a->bit_size - 16)')),
++
++   (('extract_u16', ('extract_i16', a, b), 0), ('extract_u16', a, b)),
++   (('extract_u16', ('extract_u16', a, b), 0), ('extract_u16', a, b)),
++
++   # Downcast followed by upcast
++   (('u2u32', ('u2u8', 'a@32')), ('extract_u8', a, 0), '!options->lower_extract_byte'),
++   (('i2i32', ('u2u8', 'a@32')), ('extract_i8', a, 0), '!options->lower_extract_byte'),
++   (('u2u16', ('u2u8', 'a@16')), ('extract_u8', a, 0), '!options->lower_extract_byte'),
++   (('i2i16', ('u2u8', 'a@16')), ('extract_i8', a, 0), '!options->lower_extract_byte'),
++   (('u2u32', ('u2u16', 'a@32')), ('extract_u16', a, 0), '!options->lower_extract_word'),
++   (('i2i32', ('u2u16', 'a@32')), ('extract_i16', a, 0), '!options->lower_extract_word'),
++
++   # The extract_X16(a & 0xff) patterns aren't included because the iand will
++   # already be converted to extract_u8.
++   (('extract_i16', ('iand', a, 0x00ff0000), 1), ('extract_u8', a, 2), '!options->lower_extract_byte'), # extract_u8 is correct
++   (('extract_u16', ('iand', a, 0x00ff0000), 1), ('extract_u8', a, 2), '!options->lower_extract_byte'),
++
++   # Prefer 16bit unpack/extract because it's easier to vectorize
++   (('i2i16', ('unpack_32_4x8(xz_components_unused).y', a)), ('extract_i8', ('unpack_32_2x16.x', a), 1), '!options->lower_extract_byte'),
++   (('i2i16', ('unpack_32_4x8(xz_components_unused).w', a)), ('extract_i8', ('unpack_32_2x16.y', a), 1), '!options->lower_extract_byte'),
++
++   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 0), ('i2i', a)),
++   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 1), ('i2i', b)),
++   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 2), ('i2i', c)),
++   (('extract_i8', ('pack_32_4x8_split', a, b, c, d), 3), ('i2i', d)),
++   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 0), ('u2u', a)),
++   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 1), ('u2u', b)),
++   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 2), ('u2u', c)),
++   (('extract_u8', ('pack_32_4x8_split', a, b, c, d), 3), ('u2u', d)),
++
+    # open coded bit test
+    (('ine', ('iand', a, '#b(is_pos_power_of_two)'), 0), ('bitnz', a, ('find_lsb', b)), 'options->has_bit_test'),
+    (('ieq', ('iand', a, '#b(is_pos_power_of_two)'), 0), ('bitz', a, ('find_lsb', b)), 'options->has_bit_test'),
+@@ -4282,6 +4243,13 @@ late_optimizations.extend([
+    (('inot', ('bitz', a, b)), ('bitnz', a, b)),
+    (('bitnz', ('inot', a), b), ('bitz', a, b)),
+    (('bitz', ('inot', a), b), ('bitnz', a, b)),
++
++   (('ine', ('iand(is_used_once)', a, '#b(int,is_const_bfm)'), 0), ('ult', ('inot', b), a), when('b < 0 && a->bit_size > 1')),
++   (('ieq', ('iand(is_used_once)', a, '#b(int,is_const_bfm)'), 0), ('uge', ('inot', b), a), when('b < 0 && a->bit_size > 1')),
++   (('ine', ('iand(is_used_once)', 'a@32', 0x00ff00), 0), ('ine', ('extract_u8', a, 1), 0), '!options->lower_extract_byte'),
++   (('ieq', ('iand(is_used_once)', 'a@32', 0x00ff00), 0), ('ieq', ('extract_u8', a, 1), 0), '!options->lower_extract_byte'),
++   (('ine', ('iand(is_used_once)', 'a@32', 0xff0000), 0), ('ine', ('extract_u8', a, 2), 0), '!options->lower_extract_byte'),
++   (('ieq', ('iand(is_used_once)', 'a@32', 0xff0000), 0), ('ieq', ('extract_u8', a, 2), 0), '!options->lower_extract_byte'),
+ ])
+ 
+ late_optimizations += [
+@@ -4290,24 +4258,52 @@ late_optimizations += [
+    (('fcanonicalize', a), ('fmul', a, 1.0), '!options->has_fcanonicalize'),
+ ]
+ 
+-# A few more extract cases we'd rather leave late
++# After the extract patterns above trigger, there will be patterns like those below.
++for extract_op, bit_size in (('extract_u8', 8), ('extract_i8', 8), ('extract_u16', 16), ('extract_i16', 16)):
++   late_optimizations.extend([
++      ((extract_op, ('ushr', a, '#b(uint)'), '#c(uint)'), (extract_op, a, ('iadd', c, ('udiv', b, bit_size))),
++       when(f'b % {bit_size} == 0 && c * {bit_size} + b < a->bit_size')),
++      ((extract_op, ('ishr', a, '#b(uint)'), '#c(uint)'), (extract_op, a, ('iadd', c, ('udiv', b, bit_size))),
++       when(f'b % {bit_size} == 0 && c * {bit_size} + b < a->bit_size')),
++      ((extract_op, ('ishl', a, '#b(uint)'), '#c(uint)'), (extract_op, a, ('isub', c, ('udiv', b, bit_size))),
++       when(f'b % {bit_size} == 0 && (int64_t)(c * {bit_size} - b) >= 0')),
++   ])
++
++# Some operations such as iadd have the property that the bottom N bits of the
++# output only depends on the bottom N bits of each of the inputs so we can
++# remove casts
+ for N in [16, 32]:
+-    aN = 'a@{0}'.format(N)
+-    u2uM = 'u2u{0}'.format(M)
++    for M in [8, 16]:
++        if M >= N:
++            continue
+ 
+-    for x in ['u', 'i']:
+-        x2xN = '{0}2{0}{1}'.format(x, N)
+-        extract_x8 = 'extract_{0}8'.format(x)
+-        extract_x16 = 'extract_{0}16'.format(x)
++        aN = 'a@' + str(N)
++        u2uM = 'u2u{0}'.format(M)
+ 
+-        late_optimizations.extend([
+-            ((x2xN, ('u2u8', aN)), (extract_x8, a, 0), '!options->lower_extract_byte'),
+-        ])
++        for x in ['u', 'i']:
++            x2xN = '{0}2{0}{1}'.format(x, N)
++            extract_xM = 'extract_{0}{1}'.format(x, M)
+ 
+-        if N > 16:
+-            late_optimizations.extend([
+-                ((x2xN, ('u2u16', aN)), (extract_x16, a, 0), '!options->lower_extract_word'),
+-            ])
++            x2xN_M_bits = '{0}(only_lower_{1}_bits_used)'.format(x2xN, M)
++            extract_xM_M_bits = \
++                '{0}(only_lower_{1}_bits_used)'.format(extract_xM, M)
++            late_optimizations += [
++                ((x2xN_M_bits, (u2uM, aN)), a),
++                ((extract_xM_M_bits, aN, 0), a),
++            ]
++
++            bcsel_M_bits = 'bcsel(only_lower_{0}_bits_used)'.format(M)
++            late_optimizations += [
++                ((bcsel_M_bits, c, (x2xN, (u2uM, aN)), b), ('bcsel', c, a, b)),
++                ((bcsel_M_bits, c, (extract_xM, aN, 0), b), ('bcsel', c, a, b)),
++            ]
++
++            for op in ['iadd', 'isub', 'imul', 'iand', 'ior', 'ixor']:
++                op_M_bits = '{0}(only_lower_{1}_bits_used)'.format(op, M)
++                late_optimizations += [
++                    ((op_M_bits, (x2xN, (u2uM, aN)), b), (op, a, b)),
++                    ((op_M_bits, (extract_xM, aN, 0), b), (op, a, b)),
++                ]
+ 
+ late_optimizations += [
+    # Byte insertion
+diff --git a/src/compiler/nir/nir_opt_find_array_copies.c b/src/compiler/nir/nir_opt_find_array_copies.c
+index 759043393e0..e0a7f563de2 100644
+--- a/src/compiler/nir/nir_opt_find_array_copies.c
++++ b/src/compiler/nir/nir_opt_find_array_copies.c
+@@ -337,6 +337,11 @@ try_match_deref(nir_deref_path *base_path, int *path_array_idx,
+             return false;
+          continue;
+ 
++      case nir_deref_type_cast:
++         if (b != d)
++            return false;
++         continue;
++
+       case nir_deref_type_array: {
+          const bool const_b_idx = nir_src_is_const(b->arr.index);
+          const bool const_d_idx = nir_src_is_const(d->arr.index);
+@@ -403,13 +408,50 @@ deref_has_unsized_array(nir_deref_instr *deref)
+    return false;
+ }
+ 
++static bool
++deref_is_ubo_or_constant(nir_deref_instr *deref)
++{
++   return nir_deref_mode_must_be(deref, nir_var_mem_ubo | nir_var_mem_constant);
++}
++
++static bool
++can_match_root_cast_source(nir_deref_instr *deref)
++{
++   for (; deref; deref = nir_deref_instr_parent(deref)) {
++      switch (deref->deref_type) {
++      case nir_deref_type_cast:
++         /* Only allow a root cast (e.g. Vulkan UBO or shader-record
++          * descriptor).  Mid-path casts can carry alignment or stride that
++          * deref-path reconstruction would drop.
++          */
++         return nir_deref_instr_parent(deref) == NULL;
++
++      case nir_deref_type_struct:
++      case nir_deref_type_array_wildcard:
++         break;
++
++      case nir_deref_type_array:
++         if (glsl_type_is_vector(nir_deref_instr_parent(deref)->type) ||
++             !nir_src_is_const(deref->arr.index))
++            return false;
++         break;
++
++      default:
++         return false;
++      }
++   }
++
++   return false;
++}
++
+ static void
+ handle_read(nir_deref_instr *src, struct match_state *state)
+ {
+    /* We only need to create an entry for sources that might be used to form
+     * an array copy. Hence no indirects or indexing into a vector.
+     */
+-   if (nir_deref_instr_has_indirect(src) ||
++   if (deref_is_ubo_or_constant(src) ||
++       nir_deref_instr_has_indirect(src) ||
+        deref_has_unsized_array(src) ||
+        nir_deref_instr_is_known_out_of_bounds(src) ||
+        (src->deref_type == nir_deref_type_array &&
+@@ -503,12 +545,16 @@ handle_write(nir_deref_instr *dst, nir_deref_instr *src,
+       if (dst_node->next_array_idx > 1 &&
+           dst_node->next_array_idx == glsl_get_length((*(instr - 1))->type)) {
+          /* Make sure that nothing was overwritten. */
+-         struct match_node *src_node =
+-            node_for_path_with_wildcard(&dst_node->first_src_path,
+-                                        dst_node->src_wildcard_idx,
+-                                        state);
++         bool src_unchanged = deref_is_ubo_or_constant(src);
++         if (!src_unchanged) {
++            struct match_node *src_node =
++               node_for_path_with_wildcard(&dst_node->first_src_path,
++                                           dst_node->src_wildcard_idx,
++                                           state);
++            src_unchanged = src_node->last_overwritten <= dst_node->first_src_read;
++         }
+ 
+-         if (src_node->last_overwritten <= dst_node->first_src_read) {
++         if (src_unchanged) {
+             nir_copy_deref(b, build_wildcard_deref(b, &dst_path, idx),
+                            build_wildcard_deref(b, &dst_node->first_src_path,
+                                                 dst_node->src_wildcard_idx));
+@@ -595,9 +641,12 @@ opt_find_array_copies_block(nir_builder *b, nir_block *block,
+ 
+       nir_deref_instr *src_deref;
+       unsigned load_index = 0;
++      enum gl_access_qualifier access = 0;
+       if (intrin->intrinsic == nir_intrinsic_copy_deref) {
+          src_deref = nir_src_as_deref(intrin->src[1]);
+          load_index = intrin->instr.index;
++         access = nir_intrinsic_src_access(intrin) |
++                  nir_intrinsic_dst_access(intrin);
+       } else {
+          assert(intrin->intrinsic == nir_intrinsic_store_deref);
+          nir_intrinsic_instr *load = nir_src_as_intrinsic(intrin->src[1]);
+@@ -607,6 +656,8 @@ opt_find_array_copies_block(nir_builder *b, nir_block *block,
+          } else {
+             src_deref = nir_src_as_deref(load->src[0]);
+             load_index = load->instr.index;
++            access = nir_intrinsic_access(load) |
++                     nir_intrinsic_access(intrin);
+          }
+ 
+          if (nir_intrinsic_write_mask(intrin) !=
+@@ -628,10 +679,13 @@ opt_find_array_copies_block(nir_builder *b, nir_block *block,
+        * out-of-bounds accesses in the source, and the copy must be fully
+        * qualified, or else we can't build up the array copy. We handled
+        * out-of-bounds accesses to the dest above. The types must match, since
+-       * copy_deref currently can't bitcast mismatched deref types.
++       * copy_deref currently can't bitcast mismatched deref types. Unqualified
++       * UBO and constant memory sources may start from a root cast.
+        */
+       if (src_deref &&
+-          (nir_deref_instr_has_indirect(src_deref) ||
++          ((nir_deref_instr_has_indirect(src_deref) &&
++            !(deref_is_ubo_or_constant(src_deref) && access == 0 &&
++              can_match_root_cast_source(src_deref))) ||
+            deref_has_unsized_array(src_deref) ||
+            nir_deref_instr_is_known_out_of_bounds(src_deref) ||
+            nir_deref_instr_has_indirect(dst_deref) ||
+diff --git a/src/compiler/nir/nir_opt_intrinsics.c b/src/compiler/nir/nir_opt_intrinsics.c
+index 3ac6c4d5937..34cf794afff 100644
+--- a/src/compiler/nir/nir_opt_intrinsics.c
++++ b/src/compiler/nir/nir_opt_intrinsics.c
+@@ -736,6 +736,25 @@ opt_intrinsics_intrin(nir_builder *b, nir_intrinsic_instr *intrin)
+       progress |= try_opt_atomic_exchange_to_store(b, intrin);
+       progress |= try_opt_atomic_to_load(b, intrin);
+       return progress;
++   case nir_intrinsic_slice_pack_intel:
++   case nir_intrinsic_slice_unpack_intel: {
++      nir_intrinsic_op inverse =
++         intrin->intrinsic == nir_intrinsic_slice_pack_intel
++            ? nir_intrinsic_slice_unpack_intel
++            : nir_intrinsic_slice_pack_intel;
++      nir_intrinsic_instr *prev = nir_src_as_intrinsic(intrin->src[0]);
++      if (!prev || prev->intrinsic != inverse ||
++          prev->instr.block != intrin->instr.block)
++         return false;
++
++      nir_def *orig = prev->src[0].ssa;
++      if (orig->num_components != intrin->def.num_components ||
++          orig->bit_size != intrin->def.bit_size)
++         return false;
++
++      nir_def_replace(&intrin->def, orig);
++      return true;
++   }
+    default:
+       return false;
+    }
+diff --git a/src/compiler/nir/nir_opt_load_store_vectorize.c b/src/compiler/nir/nir_opt_load_store_vectorize.c
+index 61ceec42213..457a7711a76 100644
+--- a/src/compiler/nir/nir_opt_load_store_vectorize.c
++++ b/src/compiler/nir/nir_opt_load_store_vectorize.c
+@@ -720,15 +720,6 @@ mode_to_index(nir_variable_mode mode)
+    return ffs(mode) - 1;
+ }
+ 
+-static nir_variable_mode
+-aliasing_modes(nir_variable_mode modes)
+-{
+-   /* Global and SSBO can alias */
+-   if (modes & (nir_var_mem_ssbo | nir_var_mem_global))
+-      modes |= nir_var_mem_ssbo | nir_var_mem_global;
+-   return modes;
+-}
+-
+ static void
+ calc_alignment(struct entry *entry)
+ {
+@@ -1970,7 +1961,7 @@ process_block(nir_function_impl *impl, struct vectorize_ctx *ctx, nir_block *blo
+          mode = nir_intrinsic_memory_modes(intrin);
+       else if (!mode)
+          mode = nir_src_as_deref(intrin->src[info->deref_src])->modes;
+-      if (!(mode & aliasing_modes(ctx->options->modes)))
++      if (!nir_modes_may_alias(mode, ctx->options->modes))
+          continue;
+       unsigned mode_index = mode_to_index(mode);
+ 
+diff --git a/src/compiler/nir/nir_print.c b/src/compiler/nir/nir_print.c
+index c70e5ffdd8f..3675b5d953c 100644
+--- a/src/compiler/nir/nir_print.c
++++ b/src/compiler/nir/nir_print.c
+@@ -1813,14 +1813,6 @@ print_intrinsic_instr(nir_intrinsic_instr *instr, print_state *state)
+          print_cmat_description(nir_intrinsic_cmat_desc(instr), state);
+          break;
+ 
+-      case NIR_INTRINSIC_DST_CMAT_DESC:
+-         print_cmat_description(nir_intrinsic_dst_cmat_desc(instr), state);
+-         break;
+-
+-      case NIR_INTRINSIC_SRC_CMAT_DESC:
+-         print_cmat_description(nir_intrinsic_src_cmat_desc(instr), state);
+-         break;
+-
+       case NIR_INTRINSIC_CMAT_SIGNED_MASK: {
+          fprintf(fp, "cmat_signed=");
+          unsigned int mask = nir_intrinsic_cmat_signed_mask(instr);
+diff --git a/src/compiler/nir/nir_range_analysis.c b/src/compiler/nir/nir_range_analysis.c
+index b8627f3ad3e..20791c7a612 100644
+--- a/src/compiler/nir/nir_range_analysis.c
++++ b/src/compiler/nir/nir_range_analysis.c
+@@ -2498,6 +2498,16 @@ ssa_def_bits_used(const nir_def *def, unsigned comp, int recur)
+             }
+          }
+ 
++         case nir_op_insert_u8:
++         case nir_op_insert_u16: {
++            if (src_idx == 0) {
++               bits_used |= use_alu->op == nir_op_insert_u8 ? 0xff : 0xffff;
++               break;
++            } else {
++               return all_bits;
++            }
++         }
++
+          case nir_op_ishl:
+          case nir_op_ishr:
+          case nir_op_ushr: {
+@@ -2590,11 +2600,36 @@ ssa_def_bits_used(const nir_def *def, unsigned comp, int recur)
+             }
+          }
+ 
++         case nir_op_umul_16x16:
++            bits_used |= all_bits & 0xffff;
++            break;
++
++         case nir_op_umad_16x16_ir3:
++            if (src_idx == 2)
++               return all_bits;
++            else
++               bits_used |= all_bits & 0xffff;
++            break;
++
++         case nir_op_umul_32x16:
++         case nir_op_imul_32x16:
++            if (src_idx == 0)
++               return all_bits;
++            bits_used |= all_bits & 0xffff;
++            break;
++
+          case nir_op_imul24:
+          case nir_op_umul24:
+             bits_used |= all_bits & 0xffffff;
+             break;
+ 
++         case nir_op_umad24:
++         case nir_op_imad24_ir3:
++            if (src_idx == 2)
++               return all_bits;
++            bits_used |= all_bits & 0xffffff;
++            break;
++
+          case nir_op_mov:
+             bits_used |= ssa_def_bits_used(&use_alu->def, comp, recur);
+             break;
+@@ -2641,12 +2676,10 @@ ssa_def_bits_used(const nir_def *def, unsigned comp, int recur)
+             if (src_idx == 0) {
+                bits_used |= ssa_def_bits_used(&use_intrin->def, comp, recur);
+             } else {
+-               if (use_intrin->intrinsic == nir_intrinsic_quad_broadcast) {
+-                  bits_used |= 3;
+-               } else {
+-                  /* Subgroups larger than 128 are not a thing */
+-                  bits_used |= 127;
+-               }
++               /* For shuffle/broadcast indices outside of the subgroup/quad
++                * mean undefined results, so we have to require all bits.
++                */
++               return all_bits;
+             }
+             break;
+ 
+@@ -2655,10 +2688,14 @@ ssa_def_bits_used(const nir_def *def, unsigned comp, int recur)
+          case nir_intrinsic_clper_shift_pan:
+          case nir_intrinsic_clper_accum_pan:
+          case nir_intrinsic_clper_rotate_pan:
+-            if (src_idx == 1)
+-               bits_used |= (nir_intrinsic_cluster_size(use_intrin) * 2) - 1;
+-            else
++            if (src_idx == 1) {
++               /* The lane source is read modulo twice the hardware warp size.
++                * Mali warps are at most 16 lanes.
++                */
++               bits_used |= 2 * 16 - 1;
++            } else {
+                bits_used |= ssa_def_bits_used(&use_intrin->def, comp, recur);
++            }
+             break;
+ 
+          case nir_intrinsic_reduce:
+diff --git a/src/compiler/nir/nir_search_helpers.h b/src/compiler/nir/nir_search_helpers.h
+index 1e19f5e4571..39b9da50409 100644
+--- a/src/compiler/nir/nir_search_helpers.h
++++ b/src/compiler/nir/nir_search_helpers.h
+@@ -605,6 +605,16 @@ only_lower_16_bits_used(const nir_alu_instr *instr)
+            ~0xffffull) == 0;
+ }
+ 
++static inline bool
++only_lower_24_bits_used(const nir_alu_instr *instr)
++{
++   if (instr->def.num_components > 1)
++      return false;
++
++   return (nir_def_bits_used(nir_get_scalar((nir_def*)&instr->def, 0)) &
++           ~0xffffffull) == 0;
++}
++
+ /**
+  * Returns true if a NIR ALU src represents a constant integer
+  * of either 32 or 64 bits, and the higher word (bit-size / 2)
+diff --git a/src/compiler/nir/nir_validate.c b/src/compiler/nir/nir_validate.c
+index daaefafdcc4..b739dd2edfa 100644
+--- a/src/compiler/nir/nir_validate.c
++++ b/src/compiler/nir/nir_validate.c
+@@ -596,6 +596,36 @@ validate_intrinsic_instr(nir_intrinsic_instr *instr, validate_state *state)
+       0,
+    };
+    switch (instr->intrinsic) {
++   case nir_intrinsic_slice_pack_intel: {
++      const unsigned src_bits = nir_src_bit_size(instr->src[0]);
++      validate_assert(state, instr->def.bit_size == 32);
++      validate_assert(state, src_bits == 8 || src_bits == 16);
++      validate_assert(state, nir_src_num_components(instr->src[0]) * src_bits == 32);
++      break;
++   }
++
++   case nir_intrinsic_slice_unpack_intel: {
++      const unsigned dst_bits = instr->def.bit_size;
++      validate_assert(state, nir_src_bit_size(instr->src[0]) == 32);
++      validate_assert(state, dst_bits == 8 || dst_bits == 16);
++      validate_assert(state, instr->def.num_components * dst_bits == 32);
++      break;
++   }
++
++   case nir_intrinsic_slice_to_vnni_intel:
++   case nir_intrinsic_slice_from_vnni_intel: {
++      const unsigned cluster_size = nir_intrinsic_cluster_size(instr);
++      const unsigned off0 = nir_intrinsic_offset0(instr);
++      const unsigned off1 = nir_intrinsic_offset1(instr);
++      validate_assert(state, instr->def.bit_size == 32);
++      validate_assert(state, nir_src_bit_size(instr->src[0]) == 32);
++      validate_assert(state, nir_src_bit_size(instr->src[1]) == 32);
++      validate_assert(state, cluster_size == 8 || cluster_size == 16);
++      validate_assert(state, off0 % 2 == 0 && off0 <= UINT8_MAX);
++      validate_assert(state, off1 % 2 == 0 && off1 <= UINT8_MAX);
++      break;
++   }
++
+    case nir_intrinsic_decl_reg:
+       assert(state->block == nir_start_block(state->impl));
+       break;
+diff --git a/src/compiler/shader_enums.c b/src/compiler/shader_enums.c
+index 68567160d27..6502ea0230f 100644
+--- a/src/compiler/shader_enums.c
++++ b/src/compiler/shader_enums.c
+@@ -516,6 +516,7 @@ mesa_scope_name(mesa_scope scope)
+       ENUM(SCOPE_WORKGROUP),
+       ENUM(SCOPE_QUEUE_FAMILY),
+       ENUM(SCOPE_DEVICE),
++      ENUM(SCOPE_CROSS_DEVICE),
+    };
+    return NAME(scope);
+ }
+diff --git a/src/compiler/shader_enums.h b/src/compiler/shader_enums.h
+index 5bd78263bf5..2c5bc98e041 100644
+--- a/src/compiler/shader_enums.h
++++ b/src/compiler/shader_enums.h
+@@ -1659,6 +1659,7 @@ typedef enum {
+    SCOPE_WORKGROUP,
+    SCOPE_QUEUE_FAMILY,
+    SCOPE_DEVICE,
++   SCOPE_CROSS_DEVICE,
+ } mesa_scope;
+ 
+ const char *mesa_scope_name(mesa_scope scope);
+diff --git a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
+index 15551bc3dc1..e326629763d 100644
+--- a/src/compiler/spirv/spirv_to_nir.c
++++ b/src/compiler/spirv/spirv_to_nir.c
+@@ -6329,6 +6329,7 @@ vtn_handle_abort(struct vtn_builder *b, const uint32_t *w, unsigned count)
+    vtn_local_store(b, msg, deref, 0);
+ 
+    nir_abort(&b->nb, &deref->def);
++   b->shader->info.uses_abort = true;
+ }
+ 
+ static bool
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 0a73f45ec26..c40c7af3380 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -470,6 +470,15 @@ struct fd_dev_info {
+ 
+       bool has_compliant_dp4acc;
+ 
++      /* Whether the 16-bit half-selecting integer ALU ops are supported:
++       * mad32.u16 (a multiply-add whose three sources each select their low or
++       * (high) 16 bits, zero-extended), addh.u32 (src1 plus the low or (high)
++       * 16 bits of src2), and also cat.u32.  Checked on a660 and a750 with
++       * computerator, though only the a740 and a750 blobs use them.  All blobs
++       * seen since at least a618 disassemble them.
++       */
++      bool has_mad32_u16_addh_cat;
++
+       /* Whether a single clear blit could be used for both sysmem and gmem.*/
+       bool has_generic_clear;
+ 
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 708b9c11e9b..6c76ac7b6c5 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -242,6 +242,7 @@ a6xx_gen4 = GPUProps(
+         has_movs = True,
+         has_dp2acc = True,
+         has_dp4acc = True,
++        has_mad32_u16_addh_cat = True,
+         enable_lrz_fast_clear = True,
+         has_lrz_dir_tracking = True,
+         has_lrz_feedback = True,
+@@ -789,6 +790,7 @@ a7xx_base = GPUProps(
+         has_movs = True,
+         has_dp2acc = True,
+         has_dp4acc = True,
++        has_mad32_u16_addh_cat = True,
+         enable_lrz_fast_clear = True,
+         has_lrz_dir_tracking = True,
+         has_lrz_feedback = True,
+diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
+index 19c38a2d031..98acb928842 100644
+--- a/src/freedreno/fdl/fd6_layout.c
++++ b/src/freedreno/fdl/fd6_layout.c
+@@ -99,7 +99,8 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+                   const struct fdl_image_params *params,
+                   const struct fdl_explicit_layout *explicit_layout)
+ {
+-   uint32_t offset = 0, heightalign;
++   uint64_t offset = 0;
++   uint32_t heightalign;
+    uint32_t ubwc_blockwidth, ubwc_blockheight;
+    uint32_t sparse_blockwidth, sparse_blockheight;
+ 
+@@ -218,7 +219,7 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+    if (explicit_layout) {
+       offset = explicit_layout->offset;
+       layout->pitch0 = explicit_layout->pitch;
+-      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0)
++      if (!util_is_aligned(layout->pitch0, 1u << layout->pitchalign))
+          return false;
+    }
+ 
+@@ -247,7 +248,7 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+       layout->ubwc_layer_size = 0;
+    }
+ 
+-   uint32_t min_3d_layer_size = 0;
++   uint64_t min_3d_layer_size = 0;
+    bool in_sparse_miptail = false;
+ 
+    for (uint32_t level = 0; level < params->mip_levels; level++) {
+@@ -289,6 +290,8 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+ 
+       slice->offset = offset + layout->size;
+ 
++      uint64_t level_size = (uint64_t)nblocksy * pitch;
++
+       /* 1d array and 2d array textures must all have the same layer size for
+        * each miplevel on a6xx.  For 3D, the layer size automatically reduces
+        * until the value we specify in TEX_CONST_3_MIN_LAYERSZ, which is used to
+@@ -296,30 +299,29 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+        */
+       if (params->is_3d) {
+          if (level == 0) {
+-            slice->size0 = align(nblocksy * pitch, 4096);
++            slice->size0 = align64(level_size, 4096);
+          } else if (min_3d_layer_size) {
+             slice->size0 = min_3d_layer_size;
+          } else {
+             /* Note: level * 2 for minifying in both X and Y. */
+-            slice->size0 = u_minify(layout->slices[0].size0, level * 2);
++            slice->size0 = MAX2(1ull, layout->slices[0].size0 >> (level * 2));
+ 
+             /* If this level didn't reduce the pitch by half, then fix it up,
+              * and this is the end of layer size reduction.
+              */
+-            uint32_t pitch = fdl_pitch(layout, level);
+             if (pitch != fdl_pitch(layout, level - 1) / 2)
+-               min_3d_layer_size = slice->size0 = nblocksy * pitch;
++               min_3d_layer_size = slice->size0 = level_size;
+ 
+             /* If the height wouldn't be aligned, stay aligned instead */
+-            if (slice->size0 < nblocksy * pitch)
+-               min_3d_layer_size = slice->size0 = nblocksy * pitch;
++            if (slice->size0 < level_size)
++               min_3d_layer_size = slice->size0 = level_size;
+ 
+             /* If the size would become un-page-aligned, stay aligned instead. */
+-            if (align(slice->size0, 4096) != slice->size0)
+-               min_3d_layer_size = slice->size0 = align(slice->size0, 4096);
++            if (align64(slice->size0, 4096) != slice->size0)
++               min_3d_layer_size = slice->size0 = align64(slice->size0, 4096);
+          }
+       } else {
+-         slice->size0 = nblocksy * pitch;
++         slice->size0 = level_size;
+       }
+ 
+       layout->size += slice->size0 * depth * layers_in_level;
+@@ -333,7 +335,7 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+             align(u_minify(ubwc_height0, level), ubwc_tile_height_alignment);
+ 
+          ubwc_slice->size0 =
+-            align(meta_pitch * meta_height, UBWC_PLANE_SIZE_ALIGNMENT);
++            align64((uint64_t)meta_pitch * meta_height, UBWC_PLANE_SIZE_ALIGNMENT);
+          ubwc_slice->offset = offset + layout->ubwc_layer_size;
+          layout->ubwc_layer_size += ubwc_slice->size0;
+       }
+@@ -356,7 +358,7 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+           * offset is controlled by the HW. The partial block before the
+           * miptail will only be partially mapped.
+           */
+-         uint32_t mip_tail_size = fdl_sparse_miptail_size(layout);
++         uint64_t mip_tail_size = fdl_sparse_miptail_size(layout);
+ 
+          /* Vulkan CTS requires that as the image size decreases, the
+           * memory requirements always decrease or stay the same. If there
+@@ -371,7 +373,7 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+          assert(mip_tail_size % 4096 == 0);
+ 
+          layout->layer_size +=
+-            (sparse_blocksize - mip_tail_size) % sparse_blocksize;
++            align64(mip_tail_size, sparse_blocksize) - mip_tail_size;
+       }
+ 
+       layout->size = layout->layer_size * params->array_size;
+diff --git a/src/freedreno/fdl/fd6_layout_test.c b/src/freedreno/fdl/fd6_layout_test.c
+index ad6cbc1d10b..be10986fb9d 100644
+--- a/src/freedreno/fdl/fd6_layout_test.c
++++ b/src/freedreno/fdl/fd6_layout_test.c
+@@ -1255,6 +1255,71 @@ static const struct testcase
+                      },
+                },
+          },
++         {
++            .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
++            .expected_size = 16384ull * 16384ull * 16ull,
++            .layout =
++               {
++                  .tile_mode = TILE6_LINEAR,
++                  .width0 = 16384,
++                  .height0 = 16384,
++                  .slices =
++                     {
++                        {.offset = 0, .pitch = 262144, .size0 = 4294967296ull},
++                     },
++               },
++         },
++         {
++            .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
++            .array_size = 2048,
++            .expected_size =
++               (16384ull * 16384ull * 16ull + 4096ull * 4096ull) * 2048ull,
++            .layout =
++               {
++                  .tile_mode = TILE6_3,
++                  .ubwc = true,
++                  .width0 = 16384,
++                  .height0 = 16384,
++                  .slices =
++                     {
++                        {
++                           .offset = 4096ull * 4096ull * 2048ull,
++                           .pitch = 262144,
++                           .size0 = 4294967296ull,
++                        },
++                     },
++                  .ubwc_slices =
++                     {
++                        {.offset = 0, .pitch = 4096},
++                     },
++               },
++         },
++         {
++            .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
++            .is_3d = true,
++            .expected_size =
++               (2048ull * 2048ull * 16ull + 512ull * 512ull) * 2048ull,
++            .layout =
++               {
++                  .tile_mode = TILE6_3,
++                  .ubwc = true,
++                  .width0 = 2048,
++                  .height0 = 2048,
++                  .depth0 = 2048,
++                  .slices =
++                     {
++                        {
++                           .offset = 512ull * 512ull * 2048ull,
++                           .pitch = 32768,
++                           .size0 = 67108864ull,
++                        },
++                     },
++                  .ubwc_slices =
++                     {
++                        {.offset = 0, .pitch = 512},
++                     },
++               },
++         },
+       };
+ 
+ int
+diff --git a/src/freedreno/fdl/fd_layout_test.c b/src/freedreno/fdl/fd_layout_test.c
+index 35aa540bed0..fd9a9844845 100644
+--- a/src/freedreno/fdl/fd_layout_test.c
++++ b/src/freedreno/fdl/fd_layout_test.c
+@@ -7,6 +7,7 @@
+ #include "fd_layout_test.h"
+ #include "fd6_hw.h"
+ 
++#include <inttypes.h>
+ #include <stdio.h>
+ 
+ bool
+@@ -56,7 +57,7 @@ fdl_test_layout(const struct testcase *testcase, const struct fd_dev_id *dev_id)
+ 
+    for (int l = 0; l < mip_levels; l++) {
+       if (layout.slices[l].offset != testcase->layout.slices[l].offset) {
+-         fprintf(stderr, "%s %dx%dx%d@%dx lvl%d: offset 0x%x != 0x%x\n",
++         fprintf(stderr, "%s %dx%dx%d@%dx lvl%d: offset 0x%" PRIx64 " != 0x%" PRIx64 "\n",
+                  util_format_short_name(testcase->format), layout.width0,
+                  layout.height0, layout.depth0, layout.nr_samples, l,
+                  layout.slices[l].offset, testcase->layout.slices[l].offset);
+@@ -75,7 +76,7 @@ fdl_test_layout(const struct testcase *testcase, const struct fd_dev_id *dev_id)
+        */
+       if (testcase->layout.slices[l].size0 && layout.slices[l].size0 !=
+           testcase->layout.slices[l].size0) {
+-         fprintf(stderr, "%s %dx%dx%d@%dx lvl%d: slice size %d != %d\n",
++         fprintf(stderr, "%s %dx%dx%d@%dx lvl%d: slice size %" PRIu64 " != %" PRIu64 "\n",
+                  util_format_short_name(testcase->format), layout.width0,
+                  layout.height0, layout.depth0, layout.nr_samples, l,
+                  layout.slices[l].size0,
+@@ -85,7 +86,7 @@ fdl_test_layout(const struct testcase *testcase, const struct fd_dev_id *dev_id)
+ 
+       if (layout.ubwc_slices[l].offset !=
+           testcase->layout.ubwc_slices[l].offset) {
+-         fprintf(stderr, "%s %dx%dx%d@%dx lvl%d: UBWC offset 0x%x != 0x%x\n",
++         fprintf(stderr, "%s %dx%dx%d@%dx lvl%d: UBWC offset 0x%" PRIx64 " != 0x%" PRIx64 "\n",
+                  util_format_short_name(testcase->format), layout.width0,
+                  layout.height0, layout.depth0, layout.nr_samples, l,
+                  layout.ubwc_slices[l].offset,
+@@ -102,6 +103,14 @@ fdl_test_layout(const struct testcase *testcase, const struct fd_dev_id *dev_id)
+       }
+    }
+ 
++   if (testcase->expected_size && layout.size != testcase->expected_size) {
++      fprintf(stderr, "%s %dx%dx%d@%dx: size %" PRIu64 " != %" PRIu64 "\n",
++              util_format_short_name(testcase->format), layout.width0,
++              layout.height0, layout.depth0, layout.nr_samples,
++              layout.size, testcase->expected_size);
++      ok = false;
++   }
++
+    if (!ok) {
+       fdl_dump_layout(&layout);
+       fprintf(stderr, "\n");
+diff --git a/src/freedreno/fdl/fd_layout_test.h b/src/freedreno/fdl/fd_layout_test.h
+index 32bf938fa68..cb77a02dc6f 100644
+--- a/src/freedreno/fdl/fd_layout_test.h
++++ b/src/freedreno/fdl/fd_layout_test.h
+@@ -10,6 +10,7 @@ struct testcase {
+ 
+    int array_size; /* Size for array textures, or 0 otherwise. */
+    bool is_3d;
++   uint64_t expected_size;
+ 
+    /* Partially filled layout of input parameters and expected results. */
+    struct {
+@@ -19,12 +20,12 @@ struct testcase {
+       uint32_t width0, height0, depth0;
+       uint32_t nr_samples;
+       struct {
+-         uint32_t offset;
++         uint64_t offset;
+          uint32_t pitch;
+-         uint32_t size0;
++         uint64_t size0;
+       } slices[FDL_MAX_MIP_LEVELS];
+       struct {
+-         uint32_t offset;
++         uint64_t offset;
+          uint32_t pitch;
+       } ubwc_slices[FDL_MAX_MIP_LEVELS];
+    } layout;
+diff --git a/src/freedreno/fdl/freedreno_layout.c b/src/freedreno/fdl/freedreno_layout.c
+index 494af1300f3..42b7723645e 100644
+--- a/src/freedreno/fdl/freedreno_layout.c
++++ b/src/freedreno/fdl/freedreno_layout.c
+@@ -48,8 +48,8 @@ fdl_dump_layout(struct fdl_layout *layout)
+ 
+       fprintf(
+          stderr,
+-         "%s: %ux%ux%u@%ux%u:\t%2u: stride=%4u, size=%6u,%6u, "
+-         "aligned_height=%3u, offset=0x%x,0x%x, layersz %5" PRIu64 ",%5" PRIu64 " %s %s\n",
++         "%s: %ux%ux%u@%ux%u:\t%2u: stride=%4u, size=%6" PRIu64 ",%6" PRIu64 ", "
++         "aligned_height=%3" PRIu64 ", offset=0x%" PRIx64 ",0x%" PRIx64 ", layersz %5" PRIu64 ",%5" PRIu64 " %s %s\n",
+          util_format_name(layout->format), u_minify(layout->width0, level),
+          u_minify(layout->height0, level), u_minify(layout->depth0, level),
+          layout->cpp, layout->nr_samples, level, fdl_pitch(layout, level),
+diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
+index 7cf7ea48f81..de9ac0e7883 100644
+--- a/src/freedreno/fdl/freedreno_layout.h
++++ b/src/freedreno/fdl/freedreno_layout.h
+@@ -65,13 +65,13 @@ BEGINC;
+ #define FDL_MAX_MIP_LEVELS 15
+ 
+ struct fdl_slice {
+-   uint32_t offset; /* offset of first layer in slice */
+-   uint32_t size0;  /* size of first layer in slice */
++   uint64_t offset; /* offset of first layer in slice */
++   uint64_t size0;  /* size of first layer in slice */
+ };
+ 
+ /* parameters for explicit (imported) layout */
+ struct fdl_explicit_layout {
+-   uint32_t offset;
++   uint64_t offset;
+    uint32_t pitch;
+ };
+ 
+@@ -204,7 +204,7 @@ fdl_ubwc_pitch(const struct fdl_layout *layout, unsigned level)
+    return align(u_minify(layout->ubwc_width0, level), RGB_TILE_WIDTH_ALIGNMENT);
+ }
+ 
+-static inline uint32_t
++static inline uint64_t
+ fdl_layer_stride(const struct fdl_layout *layout, unsigned level)
+ {
+    if (layout->layer_first)
+@@ -229,7 +229,7 @@ fdl2_pitch_pixels(const struct fdl_layout *layout, unsigned level)
+    return fdl2_pitch(layout, level) >> fdl_cpp_shift(layout);
+ }
+ 
+-static inline uint32_t
++static inline uint64_t
+ fdl_surface_offset(const struct fdl_layout *layout, unsigned level,
+                    unsigned layer)
+ {
+@@ -237,7 +237,7 @@ fdl_surface_offset(const struct fdl_layout *layout, unsigned level,
+    return slice->offset + fdl_layer_stride(layout, level) * layer;
+ }
+ 
+-static inline uint32_t
++static inline uint64_t
+ fdl_ubwc_offset(const struct fdl_layout *layout, unsigned level, unsigned layer)
+ {
+    const struct fdl_slice *slice = &layout->ubwc_slices[level];
+@@ -273,7 +273,7 @@ fdl_level_linear(const struct fdl_layout *layout, int level)
+    return false;
+ }
+ 
+-static inline uint32_t
++static inline uint64_t
+ fdl_sparse_miptail_offset(const struct fdl_layout *layout)
+ {
+    assert(layout->layer_first);
+@@ -284,7 +284,7 @@ fdl_sparse_miptail_offset(const struct fdl_layout *layout)
+       return layout->slices[layout->mip_tail_first_lod].offset;
+ }
+ 
+-static inline uint32_t
++static inline uint64_t
+ fdl_sparse_miptail_size(const struct fdl_layout *layout)
+ {
+    assert(layout->layer_first);
+diff --git a/src/freedreno/ir3/disasm-a3xx.c b/src/freedreno/ir3/disasm-a3xx.c
+index ac4b8d6a53a..0022fc81e14 100644
+--- a/src/freedreno/ir3/disasm-a3xx.c
++++ b/src/freedreno/ir3/disasm-a3xx.c
+@@ -257,6 +257,8 @@ static const struct opc_info {
+    OPC(2, OPC_SHB,          shb),
+    OPC(2, OPC_MSAD,         msad),
+    OPC(2, OPC_FLAT_B,       flat.b),
++   OPC(2, OPC_ADDH_U32,     addh.u32),
++   OPC(2, OPC_CAT_U32,      cat.u32),
+ 
+    /* category 3: */
+    OPC(3, OPC_MAD_U16,      mad.u16),
+diff --git a/src/freedreno/ir3/instr-a3xx.h b/src/freedreno/ir3/instr-a3xx.h
+index 115f3976fe9..c294ef88233 100644
+--- a/src/freedreno/ir3/instr-a3xx.h
++++ b/src/freedreno/ir3/instr-a3xx.h
+@@ -173,6 +173,8 @@ typedef enum {
+    OPC_SHB             = _OPC(2, 62),
+    OPC_MSAD            = _OPC(2, 63),
+    OPC_FLAT_B          = _OPC(2, 64),
++   OPC_ADDH_U32        = _OPC(2, 65),
++   OPC_CAT_U32         = _OPC(2, 66),
+ 
+    /* category 3: */
+    OPC_MAD_U16         = _OPC(3, 0),
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index 95a4658dbbf..0f2e5a39d08 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -1812,7 +1812,7 @@ ir3_valid_flags(struct ir3_instruction *instr, unsigned n, unsigned flags)
+          return false;
+       break;
+    case 2:
+-      valid_flags = ir3_cat2_absneg(compiler, instr->opc, n) | IR3_REG_CONST |
++      valid_flags = ir3_cat2_src_mods(compiler, instr->opc, n) | IR3_REG_CONST |
+                     IR3_REG_RELATIV | IR3_REG_IMMED | IR3_REG_SHARED;
+ 
+       if (flags & ~valid_flags)
+@@ -1847,7 +1847,7 @@ ir3_valid_flags(struct ir3_instruction *instr, unsigned n, unsigned flags)
+       }
+       break;
+    case 3:
+-      valid_flags = ir3_cat3_absneg(compiler, instr->opc, n) | IR3_REG_RELATIV |
++      valid_flags = ir3_cat3_src_mods(compiler, instr->opc, n) | IR3_REG_RELATIV |
+                     IR3_REG_SHARED;
+ 
+       switch (instr->opc) {
+@@ -1885,9 +1885,6 @@ ir3_valid_flags(struct ir3_instruction *instr, unsigned n, unsigned flags)
+       case OPC_DP2ACC:
+       case OPC_DP4ACC:
+          break;
+-      case OPC_MAD32_U16:
+-         valid_flags = IR3_REG_CONST | IR3_REG_HI;
+-         break;
+       default:
+          valid_flags |= IR3_REG_CONST;
+       }
+@@ -2178,7 +2175,7 @@ ir3_is_subreg_move(struct ir3_instruction *instr)
+ }
+ 
+ inline unsigned
+-ir3_cat2_absneg(struct ir3_compiler *compiler, opc_t opc, unsigned src_n)
++ir3_cat2_src_mods(struct ir3_compiler *compiler, opc_t opc, unsigned src_n)
+ {
+    switch (opc) {
+    case OPC_ADD_F:
+@@ -2220,6 +2217,12 @@ ir3_cat2_absneg(struct ir3_compiler *compiler, opc_t opc, unsigned src_n)
+    case OPC_ABSNEG_S:
+       return IR3_REG_SABS | IR3_REG_SNEG;
+ 
++   case OPC_ADDH_U32:
++      return src_n == 1 ? IR3_REG_HI : 0;
++
++   case OPC_CAT_U32:
++      return IR3_REG_HI;
++
+    case OPC_AND_B:
+    case OPC_OR_B:
+    case OPC_XOR_B:
+@@ -2257,7 +2260,7 @@ ir3_cat2_absneg(struct ir3_compiler *compiler, opc_t opc, unsigned src_n)
+ 
+ /* map cat3 instructions to valid abs/neg flags: */
+ inline unsigned
+-ir3_cat3_absneg(struct ir3_compiler *compiler, opc_t opc, unsigned src_n)
++ir3_cat3_src_mods(struct ir3_compiler *compiler, opc_t opc, unsigned src_n)
+ {
+    switch (opc) {
+    case OPC_MAD_F16:
+@@ -2274,6 +2277,9 @@ ir3_cat3_absneg(struct ir3_compiler *compiler, opc_t opc, unsigned src_n)
+    case OPC_SAD_S32:
+       return src_n == 1 ? IR3_REG_SNEG : 0;
+ 
++   case OPC_MAD32_U16:
++      return IR3_REG_HI;
++
+    case OPC_MAD_U16:
+    case OPC_MADSH_U16:
+    case OPC_MAD_S16:
+diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
+index 87ec2dd534f..3eb82162ca5 100644
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -1882,6 +1882,8 @@ ir3_cat2_int(opc_t opc)
+    case OPC_MUL_U24:
+    case OPC_MUL_S24:
+    case OPC_MULL_U:
++   case OPC_ADDH_U32:
++   case OPC_CAT_U32:
+    case OPC_CLZ_S:
+    case OPC_ABSNEG_S:
+    case OPC_AND_B:
+@@ -1906,11 +1908,11 @@ ir3_cat2_int(opc_t opc)
+ }
+ 
+ /* map cat2 instruction to valid abs/neg flags: */
+-unsigned ir3_cat2_absneg(struct ir3_compiler *compiler, opc_t opc,
++unsigned ir3_cat2_src_mods(struct ir3_compiler *compiler, opc_t opc,
+                          unsigned src_n);
+ 
+ /* map cat3 instructions to valid abs/neg flags: */
+-unsigned ir3_cat3_absneg(struct ir3_compiler *compiler, opc_t opc,
++unsigned ir3_cat3_src_mods(struct ir3_compiler *compiler, opc_t opc,
+                          unsigned src_n);
+ 
+ static inline bool
+@@ -3041,6 +3043,8 @@ INSTR2S(GETBIT_B)
+ INSTR1(SETRM)
+ INSTR1S(CBITS_B)
+ INSTR2S(SHB)
++INSTR2S(ADDH_U32)
++INSTR2S(CAT_U32)
+ INSTR2S(MSAD)
+ 
+ /* cat3 instructions: */
+@@ -3050,6 +3054,7 @@ INSTR3(MAD_S16)
+ INSTR3(MADSH_M16)
+ INSTR3(MAD_U24)
+ INSTR3(MAD_S24)
++INSTR3(MAD32_U16)
+ INSTR3(MAD_F16)
+ INSTR3(MAD_F32)
+ INSTR3(MAD32_BF16)
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index b0a0be94dea..3f7bca5fae5 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -163,12 +163,7 @@ static const nir_shader_compiler_options ir3_base_options = {
+    .has_imul24 = true,
+    .has_umul24 = true,
+    .has_umad24 = true,
+-
+-    /* umul24 can be fused to umad24, there is no known umad version
+-     * that does 16bit * 16bit + 32bit.
+-     */
+-   .has_umul_16x16 = false,
+-
++   .has_umul_16x16 = true,
+    .has_umul_32x16 = true,
+    .has_icsel_eqz32 = true,
+    .has_icsel_eqz16 = true,
+@@ -368,6 +363,10 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+ 
+    /* MEMSIZEPERITEM units; matches the a3xx/a4xx blobs' frame sizes. */
+    compiler->pvtmem_per_fiber_align = compiler->gen >= 4 ? 512 : 128;
++   /* Max MEMSIZEPERITEM is 128 on a6xx+.. likely the same on earlier
++    * gens, the only different is the units it is in (128 vs 512)
++    */
++   compiler->max_pvtmem_size = 128 * compiler->pvtmem_per_fiber_align;
+ 
+    compiler->has_isam_ssbo = compiler->gen >= 6;
+ 
+@@ -409,6 +408,13 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+    compiler->nir_options.has_iadd3 = dev_info->props.has_sad;
+    /* MGEN.B doesn't seem to produce useful results on FD307 */
+    compiler->nir_options.has_bfm = compiler->gen >= 4;
++   if (dev_info->props.has_mad32_u16_addh_cat) {
++      /* Keep pack_32_2x16_split and pack_half_2x16_split for cat.u16, but
++       * still lower the unpacks.
++       */
++      compiler->nir_options.lower_pack_split = false;
++      compiler->nir_options.lower_unpack_32_2x16_split = true;
++   }
+ 
+    /* cbits.b, bfrev.b and clz.s do not write their result on a306, and
+     * clz.b returns 32 (not -1) for an input of 0, which is uclz.
+diff --git a/src/freedreno/ir3/ir3_compiler.h b/src/freedreno/ir3/ir3_compiler.h
+index 8f3f85a52fe..eb0d4fc71f0 100644
+--- a/src/freedreno/ir3/ir3_compiler.h
++++ b/src/freedreno/ir3/ir3_compiler.h
+@@ -173,6 +173,9 @@ struct ir3_compiler {
+    /* The byte increment of MEMSIZEPERITEM, the private memory per-fiber allocation. */
+    uint32_t pvtmem_per_fiber_align;
+ 
++   /* The maximum pvtmem size: */
++   uint32_t max_pvtmem_size;
++
+    /* Whether clip+cull distances are supported */
+    bool has_clip_cull;
+ 
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index d39e35537a5..328f6ffe7f8 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -570,6 +570,150 @@ is_unique_use(nir_src *src)
+    return true;
+ }
+ 
++/* Which 16 bits of a register a mad32.u16 or addh.u32 source reads. */
++enum half16_sel {
++   HALF16_SEL_NONE, /* not a 16-bit selection we can fold */
++   HALF16_SEL_LO,
++   HALF16_SEL_HI,
++};
++
++/* Matches a source that is a shr by 16 or an iand with 0xffff, which
++ * mad32.u16 and addh.u32 can do with their per-source 16-bit selection, and
++ * returns the unshifted/unmasked value in *src (as a shared reg if shared).
++ */
++static enum half16_sel
++get_16bit_half_src(struct ir3_context *ctx, nir_alu_instr *alu, unsigned n,
++                   unsigned dst_sz, bool shared,
++                   struct ir3_instruction_rpt *src)
++{
++   nir_alu_src *asrc = &alu->src[n];
++   nir_alu_instr *parent = nir_src_as_alu(asrc->src);
++   if (!parent)
++      return HALF16_SEL_NONE;
++
++   enum half16_sel sel;
++   unsigned val_idx;
++   switch (parent->op) {
++   case nir_op_ishr:
++      /* The 16-bit selection zero-extends, so an ishr's sign extension only
++       * doesn't matter for the multiply srcs of umad_16x16_ir3, which only
++       * read the low 16 bits.  addh.u32's src2 and mad32.u16's src3 are
++       * added as zero-extended 16 bits.
++       */
++      if (alu->op != nir_op_umad_16x16_ir3 || n == 2)
++         return HALF16_SEL_NONE;
++      FALLTHROUGH;
++   case nir_op_ushr:
++      sel = HALF16_SEL_HI;
++      val_idx = 0;
++      break;
++   case nir_op_iand:
++      sel = HALF16_SEL_LO;
++      val_idx = nir_src_is_const(parent->src[1].src) ? 0 : 1;
++      break;
++   default:
++      return HALF16_SEL_NONE;
++   }
++
++   /* The selection is in the instruction, so it has to be the same for
++    * every repeat.
++    */
++   nir_alu_src *csrc = &parent->src[1 - val_idx];
++   if (!nir_src_is_const(csrc->src))
++      return HALF16_SEL_NONE;
++   for (unsigned rpt = 0; rpt < dst_sz; rpt++) {
++      uint64_t c =
++         nir_src_comp_as_uint(csrc->src, csrc->swizzle[asrc->swizzle[rpt]]);
++      if (sel == HALF16_SEL_HI ? (c & 31) != 16 : c != 0xffff)
++         return HALF16_SEL_NONE;
++   }
++
++   nir_alu_src *vsrc = &parent->src[val_idx];
++   struct ir3_instruction *const *input =
++      ir3_get_src_shared(ctx, &vsrc->src, shared);
++   for (unsigned rpt = 0; rpt < dst_sz; rpt++) {
++      src->rpts[rpt] = input[vsrc->swizzle[asrc->swizzle[rpt]]];
++      compile_assert(ctx, src->rpts[rpt]);
++   }
++
++   return sel;
++}
++
++static bool
++alu_src_is_const_u16(nir_alu_src *asrc, unsigned dst_sz)
++{
++   if (!nir_src_is_const(asrc->src))
++      return false;
++   for (unsigned rpt = 0; rpt < dst_sz; rpt++) {
++      if (nir_src_comp_as_uint(asrc->src, asrc->swizzle[rpt]) > 0xffff)
++         return false;
++   }
++   return true;
++}
++
++/* Emits umad_16x16_ir3 as mad32.u16 if that lets us fold away the ushr by 16
++ * or iand by 0xffff of some source.  Unlike the full-register mad.u16,
++ * mad32.u16 only adds 16 bits of src3, so that has to be such a 16-bit
++ * selection (or a small constant), too.
++ */
++static bool
++emit_umad_16x16_as_mad32_u16(struct ir3_context *ctx, nir_alu_instr *alu,
++                             unsigned dst_sz,
++                             const struct ir3_instruction_rpt *src,
++                             struct ir3_instruction_rpt *dst)
++{
++   struct ir3_instruction_rpt msrc[3];
++   unsigned flags[3];
++   bool folded = false;
++
++   for (unsigned i = 0; i < 3; i++) {
++      enum half16_sel sel =
++         get_16bit_half_src(ctx, alu, i, dst_sz, false, &msrc[i]);
++      if (sel == HALF16_SEL_NONE) {
++         if (i == 2 && !alu_src_is_const_u16(&alu->src[i], dst_sz))
++            return false;
++         msrc[i] = src[i];
++      } else {
++         folded = true;
++      }
++      flags[i] = sel == HALF16_SEL_HI ? IR3_REG_HI : 0;
++   }
++
++   if (!folded)
++      return false;
++
++   *dst = ir3_MAD32_U16_rpt(&ctx->build, dst_sz, msrc[0], flags[0], msrc[1],
++                            flags[1], msrc[2], flags[2]);
++   return true;
++}
++
++/* Emits a 32-bit iadd as addh.u32 if that lets us fold away the ushr by 16
++ * or iand by 0xffff of either source, since addh.u32 adds the low or (high)
++ * 16 bits of src2.  Unlike mad32.u16, it works on the scalar ALU too.
++ */
++static bool
++emit_iadd_as_addh(struct ir3_context *ctx, nir_alu_instr *alu,
++                  unsigned dst_sz, bool use_shared,
++                  const struct ir3_instruction_rpt *src,
++                  struct ir3_instruction_rpt *dst)
++{
++   if (alu->def.bit_size != 32)
++      return false;
++
++   for (unsigned i = 0; i < 2; i++) {
++      struct ir3_instruction_rpt half_src;
++      enum half16_sel sel =
++         get_16bit_half_src(ctx, alu, i, dst_sz, use_shared, &half_src);
++      if (sel != HALF16_SEL_NONE) {
++         *dst = ir3_ADDH_U32_rpt(&ctx->build, dst_sz, src[1 - i], 0, half_src,
++                                 sel == HALF16_SEL_HI ? IR3_REG_HI : 0);
++         return true;
++      }
++   }
++
++   return false;
++}
++
+ static void
+ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+ {
+@@ -814,7 +958,10 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+       dst = ir3_ABSNEG_S_rpt(b, dst_sz, src[0], IR3_REG_SABS);
+       break;
+    case nir_op_iadd:
+-      dst = ir3_ADD_U_rpt(b, dst_sz, src[0], 0, src[1], 0);
++      if (!ctx->compiler->info->props.has_mad32_u16_addh_cat ||
++          !emit_iadd_as_addh(ctx, alu, dst_sz, use_shared, src, &dst)) {
++         dst = ir3_ADD_U_rpt(b, dst_sz, src[0], 0, src[1], 0);
++      }
+       break;
+    case nir_op_iadd3:
+       if (use_shared) {
+@@ -900,6 +1047,17 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+          dst = ir3_MAD_U16_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
+       }
+       break;
++   case nir_op_umad_16x16_ir3:
++      if (use_shared) {
++         dst = ir3_ADD_U_rpt(b, dst_sz,
++                             ir3_MULL_U_rpt(b, dst_sz, src[0], 0, src[1], 0),
++                             0, src[2], 0);
++      } else if (!ctx->compiler->info->props.has_mad32_u16_addh_cat ||
++                 !emit_umad_16x16_as_mad32_u16(ctx, alu, dst_sz, src, &dst)) {
++         /* The full-register form: lo16 * lo16 + 32b src3. */
++         dst = ir3_MAD_U16_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
++      }
++      break;
+    case nir_op_imul:
+       compile_assert(ctx, alu->def.bit_size == 8 || alu->def.bit_size == 16);
+       dst = ir3_MUL_S24_rpt(b, dst_sz, src[0], 0, src[1], 0);
+@@ -1125,6 +1283,20 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+       dst = ir3_SUB_S_rpt(b, dst_sz, src[0], 0, src[1], 0);
+       set_instr_flags(dst.rpts, dst_sz, IR3_INSTR_SAT);
+       break;
++   /* cat.u32 with half srcs, which the blob calls cat.u16, packs them
++    * into a full dst as (src1 << 16) | src2, on the scalar ALU too.
++    */
++   case nir_op_pack_32_2x16_split:
++      dst = ir3_CAT_U32_rpt(b, dst_sz, src[1], 0, src[0], 0);
++      break;
++   case nir_op_pack_half_2x16_split: {
++      struct ir3_instruction_rpt lo =
++         create_cov(ctx, dst_sz, src[0], 32, nir_op_f2f16);
++      struct ir3_instruction_rpt hi =
++         create_cov(ctx, dst_sz, src[1], 32, nir_op_f2f16);
++      dst = ir3_CAT_U32_rpt(b, dst_sz, hi, 0, lo, 0);
++      break;
++   }
+    case nir_op_pack_64_2x32_split: {
+       dst.rpts[0] = ir3_64b(b, src[0].rpts[0], src[1].rpts[0]);
+       break;
+@@ -6313,6 +6485,11 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
+    }
+ 
+    so->pvtmem_size = align(so->pvtmem_size, compiler->pvtmem_per_fiber_align);
++   if (so->pvtmem_size > compiler->max_pvtmem_size) {
++      ret = -ENOMEM;
++      mesa_loge("pvtmem_size exceeds max");
++      goto out;
++   }
+ 
+    /* Note that max_bary counts inputs that are not bary.f'd for FS: */
+    if (so->type == MESA_SHADER_FRAGMENT)
+diff --git a/src/freedreno/ir3/ir3_context.c b/src/freedreno/ir3/ir3_context.c
+index d1c5fad2e0b..c292ce405b1 100644
+--- a/src/freedreno/ir3/ir3_context.c
++++ b/src/freedreno/ir3/ir3_context.c
+@@ -74,37 +74,6 @@ ir3_context_init(struct ir3_compiler *compiler, struct ir3_shader *shader,
+    ctx->s = nir_shader_clone(ctx, shader->nir);
+    ir3_nir_lower_variant(so, &shader->options.nir_options, ctx->s);
+ 
+-   bool progress = false;
+-   bool needs_late_alg = false;
+-
+-   /* We want to lower nir_op_imul as late as possible, to catch also
+-    * those generated by earlier passes (e.g,
+-    * nir_lower_locals_to_regs).  However, we want a final swing of a
+-    * few passes to have a chance at optimizing the result.
+-    */
+-   NIR_PASS(progress, ctx->s, ir3_nir_lower_imul);
+-   while (progress) {
+-      progress = false;
+-      NIR_PASS(progress, ctx->s, nir_opt_algebraic);
+-      NIR_PASS(progress, ctx->s, nir_opt_copy_prop_vars);
+-      NIR_PASS(progress, ctx->s, nir_opt_dead_write_vars);
+-      NIR_PASS(progress, ctx->s, nir_opt_dce);
+-      NIR_PASS(progress, ctx->s, nir_opt_constant_folding);
+-      needs_late_alg = true;
+-   }
+-
+-   /* nir_opt_algebraic() above would have unfused our fmads, re-fuse them.
+-    * Loop, since it may also have re-formed fmulz that late fuses into fmadz.
+-    */
+-   if (needs_late_alg) {
+-      bool late_progress;
+-      do {
+-         late_progress = false;
+-         NIR_PASS(late_progress, ctx->s, nir_opt_algebraic_late);
+-      } while (late_progress);
+-      NIR_PASS(progress, ctx->s, nir_opt_dce);
+-   }
+-
+    /* This must run after the last nir_opt_algebraic or it gets undone. */
+    if (compiler->has_branch_and_or)
+       NIR_PASS(_, ctx->s, ir3_nir_opt_branch_and_or_not);
+@@ -155,7 +124,7 @@ ir3_context_init(struct ir3_compiler *compiler, struct ir3_shader *shader,
+       NIR_PASS(_, ctx->s, nir_opt_if, 0);
+    }
+ 
+-   NIR_PASS(progress, ctx->s, nir_convert_to_lcssa, true, true);
++   NIR_PASS(_, ctx->s, nir_convert_to_lcssa, true, true);
+ 
+    /* This has to go at the absolute end to make sure that all SSA defs are
+     * correctly marked.
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+index 8abf9979687..fce6c1e50bb 100644
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -1090,7 +1090,7 @@ remove_unused_block(struct ir3_block *old_target)
+    }
+ }
+ 
+-static bool
++static void
+ retarget_jump(struct ir3_instruction *instr, struct ir3_block *new_target)
+ {
+    struct ir3_block *old_target = instr->cat0.target;
+@@ -1111,13 +1111,6 @@ retarget_jump(struct ir3_instruction *instr, struct ir3_block *new_target)
+    ir3_block_remove_predecessor(old_target, cur_block);
+ 
+    instr->cat0.target = new_target;
+-
+-   if (old_target->predecessors_count == 0) {
+-      remove_unused_block(old_target);
+-      return true;
+-   }
+-
+-   return false;
+ }
+ 
+ static bool
+@@ -1158,12 +1151,7 @@ opt_jump(struct ir3 *ir)
+          struct ir3_block *tblock = resolve_dest_block(instr->cat0.target);
+          if (tblock != instr->cat0.target) {
+             progress = true;
+-
+-            /* Exit early if we deleted a block to avoid iterator
+-             * weirdness/assert fails
+-             */
+-            if (retarget_jump(instr, tblock))
+-               return true;
++            retarget_jump(instr, tblock);
+          }
+       }
+ 
+@@ -1214,6 +1202,17 @@ opt_jump(struct ir3 *ir)
+       }
+    }
+ 
++   foreach_block_safe (block, &ir->block_list) {
++      /* Don't remove the end block since it can legitimately have 0
++       * predecessors when kill_sched added a branch to it.
++       */
++      if (block != ir3_start_block(ir) && block != ir3_end_block(ir) &&
++          block->predecessors_count == 0) {
++         remove_unused_block(block);
++         progress = true;
++      }
++   }
++
+    return progress;
+ }
+ 
+diff --git a/src/freedreno/ir3/ir3_lexer.l b/src/freedreno/ir3/ir3_lexer.l
+index 8cb4b3b9964..8fbd7f37d5e 100644
+--- a/src/freedreno/ir3/ir3_lexer.l
++++ b/src/freedreno/ir3/ir3_lexer.l
+@@ -293,6 +293,9 @@ static int parse_reg(const char *str)
+ "setrm"                           return TOKEN(T_OP_SETRM);
+ "cbits.b"                         return TOKEN(T_OP_CBITS_B);
+ "shb"                             return TOKEN(T_OP_SHB);
++"addh.u32"                        return TOKEN(T_OP_ADDH_U32);
++"cat.u32"                         return TOKEN(T_OP_CAT_U32);
++"cat.u16"                         return TOKEN(T_OP_CAT_U32);
+ "msad"                            return TOKEN(T_OP_MSAD);
+ 
+                                   /* category 3: */
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index 6cc08f09cca..d7c2d603580 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -847,7 +847,7 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
+    nir_lower_idiv_options idiv_options = {
+       .allow_fp16 = true,
+       /* a8xx umul_high is 5 instructions (mull.u + 3x mad32.u16 +
+-       * shb).  rcp was +1 ulp on a690, x2-90 and a830.
++       * addh.u32).  rcp was +1 ulp on a690, x2-90 and a830.
+        */
+       .fp32_udiv_correction = true,
+    };
+@@ -1765,6 +1765,13 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
+    if (OPT(s, ir3_nir_fixup_load_const_ir3))
+       ir3_optimize_loop(so->compiler, &optimize_options, s);
+ 
++   /* We want to lower nir_op_imul as late as possible, to catch also
++    * those generated by earlier passes (e.g,
++    * nir_lower_locals_to_regs).  However, we want a final swing of a
++    * few passes to have a chance at optimizing the result.
++    */
++   OPT(s, ir3_nir_lower_imul);
++
+    /* Do late algebraic optimization to turn add(a, neg(b)) back into
+     * subs, then the mandatory cleanup after algebraic.  Note that it may
+     * produce fnegs, and if so then we need to keep running to squash
+diff --git a/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c b/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c
+index 4e336677d6d..8157455527a 100644
+--- a/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c
++++ b/src/freedreno/ir3/ir3_nir_analyze_ubo_ranges.c
+@@ -22,6 +22,8 @@ get_ubo_load_range(nir_shader *nir, nir_intrinsic_instr *instr,
+     */
+    if (nir_src_is_const(instr->src[1])) {
+       offset = nir_src_as_uint(instr->src[1]);
++      if (nir_intrinsic_has_base(instr))
++         offset += nir_intrinsic_base(instr);
+       if (nir_intrinsic_has_offset_shift(instr))
+          offset <<= nir_intrinsic_offset_shift(instr);
+       size = nir_intrinsic_dest_components(instr) * 4;
+@@ -31,8 +33,17 @@ get_ubo_load_range(nir_shader *nir, nir_intrinsic_instr *instr,
+    if (size == ~0)
+       return false;
+ 
++   /* It is implicitly assumed in multiple places that `start <= end` so make
++    * sure the calculation of `end` doesn't overflow. This usually cannot happen
++    * since the maximum UBO size is much smaller than that but can be triggered
++    * with large out-of-bounds constant offsets.
++    */
++   uint64_t end = align64((uint64_t)offset + (uint64_t)size, alignment * 16);
++   if (end > UINT32_MAX)
++      return false;
++
+    r->start = ROUND_DOWN_TO(offset, alignment * 16);
+-   r->end = align(offset + size, alignment * 16);
++   r->end = (uint32_t)end;
+ 
+    return true;
+ }
+diff --git a/src/freedreno/ir3/ir3_nir_imul.py b/src/freedreno/ir3/ir3_nir_imul.py
+index ae90c54ae41..65b6faf2365 100644
+--- a/src/freedreno/ir3/ir3_nir_imul.py
++++ b/src/freedreno/ir3/ir3_nir_imul.py
+@@ -7,12 +7,18 @@ import argparse
+ import sys
+ 
+ imul_lowering = [
++        # Fold an add into the innermost mul of the lowering, whose
++        # full-register mad.u16 has a 32-bit src3.  nir_algebraic visits
++        # the iadd before the mul it uses, so these see the mul unlowered.
++        (('iadd@32', ('imul(is_used_once)', 'a', 'b'), 'c'), ('imadsh_mix16_ir3', 'b', 'a', ('imadsh_mix16_ir3', 'a', 'b', ('umad_16x16_ir3', 'a', 'b', 'c')))),
++        (('iadd', ('umul_32x16(is_used_once)', 'a', 'b'), 'c'), ('imadsh_mix16_ir3', 'b', 'a', ('umad_16x16_ir3', 'a', 'b', 'c'))),
+         (('imul', 'a@32', 'b@32'), ('imadsh_mix16_ir3', 'b', 'a', ('imadsh_mix16_ir3', 'a', 'b', ('umul_16x16', 'a', 'b')))),
+         (('umul_32x16', 'a', 'b'), ('imadsh_mix16_ir3', 'b', 'a', ('umul_16x16', 'a', 'b'))),
+         # We want to run the imad24 rule late so that it doesn't fight
+         # with constant folding the (imul24, a, b).  Since this pass is
+         # run late, and this is kinda imul related, this seems like a
+         # good place for it:
++        (('iadd', ('umul_16x16(is_only_used_by_iadd)', 'a', 'b'), 'c'), ('umad_16x16_ir3', 'a', 'b', 'c')),
+         (('iadd', ('imul24(is_only_used_by_iadd)', 'a', 'b'), 'c'), ('imad24_ir3', 'a', 'b', 'c')),
+         (('iadd', ('umul24(is_only_used_by_iadd)', 'a', 'b'), 'c'), ('umad24', 'a', 'b', 'c')),
+ ]
+diff --git a/src/freedreno/ir3/ir3_nir_opt_preamble.c b/src/freedreno/ir3/ir3_nir_opt_preamble.c
+index 8e356db3476..94b6e34e812 100644
+--- a/src/freedreno/ir3/ir3_nir_opt_preamble.c
++++ b/src/freedreno/ir3/ir3_nir_opt_preamble.c
+@@ -71,7 +71,7 @@ all_uses_bit(nir_def *def)
+          return false;
+       nir_alu_instr *use_alu = nir_instr_as_alu(use_instr);
+       
+-      /* See ir3_cat2_absneg() */
++      /* See ir3_cat2_src_mods() */
+       switch (use_alu->op) {
+       case nir_op_iand:
+       case nir_op_ior:
+diff --git a/src/freedreno/ir3/ir3_parser.y b/src/freedreno/ir3/ir3_parser.y
+index 95cc0cdb99b..b888fc2ee32 100644
+--- a/src/freedreno/ir3/ir3_parser.y
++++ b/src/freedreno/ir3/ir3_parser.y
+@@ -235,6 +235,8 @@ static void print_token(FILE *file, int type, YYSTYPE value)
+ %token <tok> T_OP_SETRM
+ %token <tok> T_OP_CBITS_B
+ %token <tok> T_OP_SHB
++%token <tok> T_OP_ADDH_U32
++%token <tok> T_OP_CAT_U32
+ %token <tok> T_OP_MSAD
+ 
+ /* category 3: */
+@@ -836,6 +838,8 @@ cat2_opc_2src:     T_OP_ADD_F     { new_instr(OPC_ADD_F); }
+ |                  T_OP_MGEN_B    { new_instr(OPC_MGEN_B); }
+ |                  T_OP_GETBIT_B  { new_instr(OPC_GETBIT_B); }
+ |                  T_OP_SHB       { new_instr(OPC_SHB); }
++|                  T_OP_ADDH_U32  { new_instr(OPC_ADDH_U32); }
++|                  T_OP_CAT_U32   { new_instr(OPC_CAT_U32); }
+ |                  T_OP_MSAD      { new_instr(OPC_MSAD); }
+ 
+ cond:              T_LT           { instr->cat2.condition = IR3_COND_LT; }
+diff --git a/src/freedreno/ir3/ir3_print.c b/src/freedreno/ir3/ir3_print.c
+index 9e9fc2b89f6..a8eb573e497 100644
+--- a/src/freedreno/ir3/ir3_print.c
++++ b/src/freedreno/ir3/ir3_print.c
+@@ -188,7 +188,11 @@ print_instr_name(struct log_stream *stream, struct ir3_instruction *instr,
+                                 type_name(instr->cat1.dst_type));
+       }
+    } else {
+-      mesa_log_stream_printf(stream, "%s", disasm_a3xx_instr_name(instr->opc));
++      /* Like the disassembler, call the half-src form of cat.u32 cat.u16. */
++      if (instr->opc == OPC_CAT_U32 && (instr->srcs[0]->flags & IR3_REG_HALF))
++         mesa_log_stream_printf(stream, "cat.u16");
++      else
++         mesa_log_stream_printf(stream, "%s", disasm_a3xx_instr_name(instr->opc));
+       if (instr->flags & IR3_INSTR_3D)
+          mesa_log_stream_printf(stream, ".3d");
+       if (instr->flags & IR3_INSTR_A)
+diff --git a/src/freedreno/ir3/ir3_validate.c b/src/freedreno/ir3/ir3_validate.c
+index 53ebac811a0..9037aa89bf5 100644
+--- a/src/freedreno/ir3/ir3_validate.c
++++ b/src/freedreno/ir3/ir3_validate.c
+@@ -447,6 +447,20 @@ validate_instr(struct ir3_validate_ctx *ctx, struct ir3_instruction *instr)
+       if (instr->opc != OPC_MOV && instr->opc != OPC_MOVS)
+          validate_assert(ctx, !instr->address);
+ 
++      break;
++   case 2:
++      switch (instr->opc) {
++      case OPC_CAT_U32:
++         /* The srcs are both full or (cat.u16) both half, but the dst is
++          * always full.
++          */
++         validate_assert(ctx, !(instr->dsts[0]->flags & IR3_REG_HALF));
++         validate_assert(ctx, (instr->srcs[0]->flags & IR3_REG_HALF) ==
++                              (instr->srcs[1]->flags & IR3_REG_HALF));
++         break;
++      default:
++         break;
++      }
+       break;
+    case 3:
+       switch (instr->opc) {
+@@ -455,6 +469,13 @@ validate_instr(struct ir3_validate_ctx *ctx, struct ir3_instruction *instr)
+          validate_assert(ctx, !(instr->dsts[0]->flags & IR3_REG_HALF));
+          validate_assert(ctx, !(instr->srcs[0]->flags & IR3_REG_HALF));
+          break;
++      case OPC_MAD_U16:
++      case OPC_MAD_S16:
++         /* The DST_CONV field switches the srcs and dst to full together.
++          */
++         validate_assert(ctx, (instr->dsts[0]->flags & IR3_REG_HALF) ==
++                              (instr->srcs[0]->flags & IR3_REG_HALF));
++         break;
+       default:
+          break;
+       }
+diff --git a/src/freedreno/isa/ir3-cat2.xml b/src/freedreno/isa/ir3-cat2.xml
+index b2eb2580bfe..c8a90cffa8f 100644
+--- a/src/freedreno/isa/ir3-cat2.xml
++++ b/src/freedreno/isa/ir3-cat2.xml
+@@ -88,7 +88,9 @@ SOFTWARE.
+ 	<field name="SRC2_R" pos="51" type="bool" display="(r)"/>
+ 	<derived name="ZERO" expr="#zero" type="bool" display=""/>
+ 	<derived name="SRC1_BNOT" expr="#false" type="bool"/>
++	<derived name="SRC1_HI" expr="#false" type="bool"/>
+ 	<derived name="SRC2_BNOT" expr="#false" type="bool"/>
++	<derived name="SRC2_HI" expr="#false" type="bool"/>
+ 	<encode>
+ 		<map name="SAT">!!(src->flags &amp; IR3_INSTR_SAT)</map>
+ 		<map name="DST_CONV">
+@@ -112,6 +114,7 @@ SOFTWARE.
+ 			<param name="ZERO" as="SRC_R"/>
+ 			<param name="FULL"/>
+ 			<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++			<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 		</field>
+ 	</override>
+ 	<display>
+@@ -123,6 +126,7 @@ SOFTWARE.
+ 		<param name="SRC1_R" as="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 	</field>
+ </bitset>
+ 
+@@ -138,11 +142,13 @@ SOFTWARE.
+ 			<param name="ZERO" as="SRC_R"/>
+ 			<param name="FULL"/>
+ 			<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++			<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 		</field>
+ 		<field name="SRC2" low="16" high="31" type="#multisrc">
+ 			<param name="ZERO" as="SRC_R"/>
+ 			<param name="FULL"/>
+ 			<param name="SRC2_BNOT" as="MOD_IS_BNOT"/>
++			<param name="SRC2_HI" as="MOD_IS_HI"/>
+ 		</field>
+ 	</override>
+ 	<display>
+@@ -152,11 +158,13 @@ SOFTWARE.
+ 		<param name="SRC1_R" as="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 	</field>
+ 	<field name="SRC2" low="16" high="31" type="#multisrc">
+ 		<param name="SRC2_R" as="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC2_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC2_HI" as="MOD_IS_HI"/>
+ 	</field>
+ 	<pattern low="48" high="50">xxx</pattern>  <!-- COND -->
+ </bitset>
+@@ -172,11 +180,13 @@ SOFTWARE.
+ 			<param name="ZERO" as="SRC_R"/>
+ 			<param name="FULL"/>
+ 			<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++			<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 		</field>
+ 		<field name="SRC2" low="16" high="31" type="#multisrc">
+ 			<param name="ZERO" as="SRC_R"/>
+ 			<param name="FULL"/>
+ 			<param name="SRC2_BNOT" as="MOD_IS_BNOT"/>
++			<param name="SRC2_HI" as="MOD_IS_HI"/>
+ 		</field>
+ 	</override>
+ 	<display>
+@@ -186,11 +196,13 @@ SOFTWARE.
+ 		<param name="SRC1_R" as="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 	</field>
+ 	<field name="SRC2" low="16" high="31" type="#multisrc">
+ 		<param name="SRC2_R" as="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC2_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC2_HI" as="MOD_IS_HI"/>
+ 	</field>
+ 	<field name="COND" low="48" high="50" type="#cond"/>
+ 	<encode>
+@@ -209,11 +221,13 @@ SOFTWARE.
+ 			<param name="ZERO" as="SRC_R"/>
+ 			<param name="FULL"/>
+ 			<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++			<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 		</field>
+ 		<field name="SRC2" low="16" high="31" type="#multisrc">
+ 			<param name="ZERO" as="SRC_R"/>
+ 			<param name="FULL"/>
+ 			<param name="SRC2_BNOT" as="MOD_IS_BNOT"/>
++			<param name="SRC2_HI" as="MOD_IS_HI"/>
+ 		</field>
+ 	</override>
+ 	<display>
+@@ -224,11 +238,13 @@ SOFTWARE.
+ 		<param name="SRC1_R" as="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 	</field>
+ 	<field name="SRC2" low="16" high="31" type="#multisrc">
+ 		<param name="SRC2_R" as="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC2_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC2_HI" as="MOD_IS_HI"/>
+ 	</field>
+ 	<pattern low="48" high="49">xx</pattern>  <!-- COND -->
+ 	<pattern low="53" high="58">111001</pattern>
+@@ -402,6 +418,7 @@ SOFTWARE.
+ </bitset>
+ 
+ <bitset name="mull.u" extends="#instruction-cat2-2src">
++	<!-- modifier bits do nothing on a750. -->
+ 	<pattern low="53" high="58">110010</pattern>
+ </bitset>
+ 
+@@ -479,11 +496,66 @@ SOFTWARE.
+ </bitset>
+ 
+ <bitset name="shb" extends="#instruction-cat2-2src">
++	<gen max="599"/>
+ 	<pattern low="53" high="58">111110</pattern>
+ </bitset>
+ 
++<bitset name="addh.u32" extends="#instruction-cat2-2src">
++	<doc>
++		src1 + the low or, with (high), the high 16b of src2.  The a750 blob
++		uses it to accumulate the partial products of mad32.u16 for the
++		high half of a 32x32 multiply.
++	</doc>
++	<gen min="600"/>  <!-- checked on a660 with computerator; the a618/a650 blob disassemblers know it too -->
++	<pattern low="53" high="58">111110</pattern>
++	<derived name="SRC2_HI" expr="#true" type="bool"/>
++</bitset>
++
+ <bitset name="msad" extends="#instruction-cat2-2src">
++	<gen max="599"/>
++	<pattern low="53" high="58">111111</pattern>
++</bitset>
++
++<bitset name="cat.u32" extends="#instruction-cat2-2src">
++	<doc>
++		Concatenates the low or, with (high), the high 16b of src1 and
++		src2 into (src1 &lt;&lt; 16) | src2.  With FULL clear, the srcs are
++		half regs (and there are no (high) bits), but the dst is still full
++		without DST_CONV.  The blob calls that form cat.u16.  Both forms
++		were checked on a750 with computerator.
++	</doc>
++	<gen min="600"/>  <!-- checked on a660 with computerator; the a650 blob disassembler knows it too -->
++	<!--
++		Display the half-src form as cat.u16 like the blob.  The FULL form
++		falls through to the #instruction-cat2-2src displays.
++	 -->
++	<override>
++		<expr>
++			!{FULL} &amp;&amp; (({SRC1_R} != 0) || ({SRC2_R} != 0)) &amp;&amp;
++			({REPEAT} == 0)
++		</expr>
++		<display>
++			{SY}{SS}{JP}(nop{NOP}) {UL}cat.u16 {SAT}{EI}{DST_HALF}{DST}, {SRC1}, {SRC2}
++		</display>
++	</override>
++	<override>
++		<expr>!{FULL}</expr>
++		<display>
++			{SY}{SS}{JP}{REPEAT}{UL}cat.u16 {SAT}{EI}{DST_HALF}{DST}, {SRC1}, {SRC2}
++		</display>
++	</override>
+ 	<pattern low="53" high="58">111111</pattern>
++	<derived name="DST_HALF" expr="#false" type="bool" display="h"/>
++	<derived name="SRC1_HI" type="bool">
++		<expr>{FULL}</expr>
++	</derived>
++	<derived name="SRC2_HI" type="bool">
++		<expr>{FULL}</expr>
++	</derived>
++	<encode>
++		<!-- The dst is full for both forms. -->
++		<map name="DST_CONV">0</map>
++	</encode>
+ </bitset>
+ 
+ </isa>
+diff --git a/src/freedreno/isa/ir3-cat3.xml b/src/freedreno/isa/ir3-cat3.xml
+index d68e3b10d12..462d8043851 100644
+--- a/src/freedreno/isa/ir3-cat3.xml
++++ b/src/freedreno/isa/ir3-cat3.xml
+@@ -242,10 +242,36 @@ SOFTWARE.
+ 	</encode>
+ </bitset>
+ 
+-<bitset name="mad.u16" extends="#instruction-cat3">
++<bitset name="#instruction-cat3-mad-x16" extends="#instruction-cat3">
++	<doc>
++		Unlike most cat3 instructions, where DST_CONV gives the dst the
++		opposite precision of the srcs, for mad.u16 and mad.s16 it widens
++		the whole instruction: the srcs and dst are full regs, with a 32b
++		src3 and add.
++	</doc>
+ 	<pattern pos="13">0</pattern>  <!-- AL OP -->
++	<derived name="FULL" type="bool">
++		<expr>{DST_CONV}</expr>
++	</derived>
++	<derived name="DST_HALF" type="bool" display="h">
++		<expr>!{DST_CONV}</expr>
++	</derived>
++	<encode>
++		<map name="DST_CONV">!(src->srcs[0]->flags &amp; IR3_REG_HALF)</map>
++	</encode>
++</bitset>
++
++<bitset name="mad.u16" extends="#instruction-cat3-mad-x16">
++	<doc>
++		With DST_CONV,
++
++		  dst = lo16(src1) * lo16(src2) + src3
++
++		(the blob emits it for umulExtended()).  The src1/src2 (neg) bits
++		have no effect there, and (neg) on src3 negates it.  Checked with
++		computerator on a530.
++	</doc>
+ 	<pattern low="55" high="58">0000</pattern>   <!-- OPC -->
+-	<derived name="FULL" expr="#false" type="bool"/>
+ </bitset>
+ 
+ <bitset name="madsh.u16" extends="#instruction-cat3">
+@@ -254,10 +280,15 @@ SOFTWARE.
+ 	<derived name="FULL" expr="#true" type="bool"/>
+ </bitset>
+ 
+-<bitset name="mad.s16" extends="#instruction-cat3">
+-	<pattern pos="13">0</pattern>  <!-- AL OP -->
++<bitset name="mad.s16" extends="#instruction-cat3-mad-x16">
++	<doc>
++		With DST_CONV,
++
++		  dst = sext(lo16(src1)) * sext(lo16(src2)) + src3
++
++		(confirmed on a530 and a750 with computerator).
++	</doc>
+ 	<pattern low="55" high="58">0010</pattern>   <!-- OPC -->
+-	<derived name="FULL" expr="#false" type="bool"/>
+ </bitset>
+ 
+ <bitset name="madsh.m16" extends="#instruction-cat3">
+@@ -339,7 +370,7 @@ SOFTWARE.
+ </bitset>
+ 
+ <bitset name="mad32.u16" extends="#instruction-cat3-flex">
+-	<gen min="700"/>  <!-- unsure, might have existed earlier -->
++	<gen min="600"/>  <!-- checked on a660 with computerator -->
+ 	<pattern pos="13">1</pattern>  <!-- AL OP -->
+ 	<pattern pos="46">0</pattern>  <!-- DEST_CONV -->
+ 	<pattern low="55" high="58">0000</pattern>   <!-- OPC -->
+diff --git a/src/freedreno/isa/ir3-cat4.xml b/src/freedreno/isa/ir3-cat4.xml
+index 3e5b98b3b5b..05b66ac5007 100644
+--- a/src/freedreno/isa/ir3-cat4.xml
++++ b/src/freedreno/isa/ir3-cat4.xml
+@@ -36,8 +36,10 @@ SOFTWARE.
+ 		<param name="SRC_R"/>
+ 		<param name="FULL"/>
+ 		<param name="SRC1_BNOT" as="MOD_IS_BNOT"/>
++		<param name="SRC1_HI" as="MOD_IS_HI"/>
+ 	</field>
+ 	<derived name="SRC1_BNOT" expr="#false" type="bool"/>
++	<derived name="SRC1_HI" expr="#false" type="bool"/>
+ 	<pattern low="16" high="31">xxxxxxxxxxxxxxxx</pattern>
+ 	<field name="DST" low="32" high="39" type="#reg-gpr"/>
+ 	<field name="REPEAT" low="40" high="41" type="#rptN"/>
+diff --git a/src/freedreno/isa/ir3-common.xml b/src/freedreno/isa/ir3-common.xml
+index 659cb69dc79..9270724984e 100644
+--- a/src/freedreno/isa/ir3-common.xml
++++ b/src/freedreno/isa/ir3-common.xml
+@@ -133,8 +133,12 @@ SOFTWARE.
+ 	<derived name="NOT" type="bool" display="(not)">
+ 		<expr>{MOD_IS_BNOT} &amp;&amp; ({ABSNEG} &amp; 1)</expr>
+ 	</derived>
++	<derived name="HI" type="#hilo">
++		<doc>Selects the low or high 16b of a 32b src, for instructions that take a 16b half</doc>
++		<expr>{MOD_IS_HI} ? ({ABSNEG} &amp; 1) : 2</expr>
++	</derived>
+ 	<derived name="MODS" type="#absneg">
+-		<expr>{MOD_IS_BNOT} ? {ABSNEG} &amp; 2 : {ABSNEG}</expr>
++		<expr>({MOD_IS_BNOT} || {MOD_IS_HI}) ? {ABSNEG} &amp; 2 : {ABSNEG}</expr>
+ 	</derived>
+ 	<encode type="struct ir3_register *" case-prefix="REG_">
+ 		<map name="ABSNEG">extract_ABSNEG(src)</map>
+@@ -145,11 +149,11 @@ SOFTWARE.
+ <bitset name="#mulitsrc-immed" extends="#multisrc">
+ 	<override expr="#multisrc-half">
+ 		<display>
+-			{MODS}{NOT}{SRC_R}h({IMMED})
++			{MODS}{NOT}{HI}{SRC_R}h({IMMED})
+ 		</display>
+ 	</override>
+ 	<display>
+-		{MODS}{NOT}{SRC_R}{IMMED}
++		{MODS}{NOT}{HI}{SRC_R}{IMMED}
+ 	</display>
+ 	<field name="IMMED" low="0"  high="10" type="int"/>
+ 	<pattern low="11" high="13">100</pattern>
+@@ -187,14 +191,14 @@ SOFTWARE.
+ 
+ <bitset name="#multisrc-immed-flut-full" extends="#mulitsrc-immed-flut">
+ 	<display>
+-		{MODS}{NOT}{SRC_R}{IMMED}
++		{MODS}{NOT}{HI}{SRC_R}{IMMED}
+ 	</display>
+ 	<pattern pos="10">0</pattern>
+ </bitset>
+ 
+ <bitset name="#multisrc-immed-flut-half" extends="#mulitsrc-immed-flut">
+ 	<display>
+-		{MODS}{NOT}{SRC_R}h{IMMED}
++		{MODS}{NOT}{HI}{SRC_R}h{IMMED}
+ 	</display>
+ 	<pattern pos="10">1</pattern>
+ </bitset>
+@@ -205,7 +209,7 @@ SOFTWARE.
+ 
+ <bitset name="#multisrc-gpr" extends="#multisrc">
+ 	<display>
+-		{LAST}{MODS}{NOT}{SRC_R}{HALF}{SRC}
++		{LAST}{MODS}{NOT}{HI}{SRC_R}{HALF}{SRC}
+ 	</display>
+ 	<derived name="HALF" expr="#multisrc-half" type="bool" display="h"/>
+ 	<field name="SRC" low="0" high="7" type="#reg-gpr"/>
+@@ -220,7 +224,7 @@ SOFTWARE.
+ 
+ <bitset name="#multisrc-const" extends="#multisrc">
+ 	<display>
+-		{MODS}{NOT}{SRC_R}{HALF}{SRC}
++		{MODS}{NOT}{HI}{SRC_R}{HALF}{SRC}
+ 	</display>
+ 	<derived name="HALF" expr="#multisrc-half" type="bool" display="h"/>
+ 	<field name="SRC" low="0" high="10" type="#reg-const"/>
+@@ -235,7 +239,7 @@ SOFTWARE.
+ 
+ <bitset name="#multisrc-relative-gpr" extends="#multisrc-relative">
+ 	<display>
+-		{MODS}{NOT}{SRC_R}{HALF}{SRC}
++		{MODS}{NOT}{HI}{SRC_R}{HALF}{SRC}
+ 	</display>
+ 	<derived name="HALF" expr="#multisrc-half" type="bool" display="h"/>
+ 	<field name="SRC" low="0" high="9" type="#reg-relative-gpr"/>
+@@ -244,7 +248,7 @@ SOFTWARE.
+ 
+ <bitset name="#multisrc-relative-const" extends="#multisrc-relative">
+ 	<display>
+-		{MODS}{NOT}{SRC_R}{HALF}{SRC}
++		{MODS}{NOT}{HI}{SRC_R}{HALF}{SRC}
+ 	</display>
+ 	<derived name="HALF" expr="#multisrc-half" type="bool" display="h"/>
+ 	<field name="SRC" low="0" high="9" type="#reg-relative-const"/>
+@@ -349,6 +353,8 @@ SOFTWARE.
+ <enum name="#hilo">
+ 	<value val="0" display="(low)"/>
+ 	<value val="1" display="(high)"/>
++	<!-- For #multisrc srcs of instructions without a half select -->
++	<value val="2" display=""/>
+ </enum>
+ 
+ <enum name="#flut">
+diff --git a/src/freedreno/registers/adreno/a6xx.xml b/src/freedreno/registers/adreno/a6xx.xml
+index 002ec080c15..2e52f4dca94 100644
+--- a/src/freedreno/registers/adreno/a6xx.xml
++++ b/src/freedreno/registers/adreno/a6xx.xml
+@@ -3767,7 +3767,10 @@ by a particular renderpass/blit.
+ 
+ 	<bitset name="a6xx_sp_xs_pvt_mem_param" inline="yes">
+ 		<bitfield name="MEMSIZEPERITEM" low="0" high="7" shr="9">
+-			<doc>The size of memory that ldp/stp can address.</doc>
++			<doc>
++				The size of memory that ldp/stp can address.
++				Max 128.
++			</doc>
+ 		</bitfield>
+ 		<bitfield name="HWSTACKSIZEPERTHREAD" low="24" high="31">
+                         <doc>
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index bcb24233366..4a44aacc8ba 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -26,7 +26,6 @@
+ #include "tu_image.h"
+ #include "tu_knl.h"
+ #include "tu_perfetto.h"
+-#include "tu_query_pool.h"
+ #include "tu_scratch_ram.h"
+ #include "tu_subsampled_image.h"
+ #include "tu_tile_config.h"
+@@ -4049,9 +4048,7 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    if (cmd->state.prim_generated_query_running_before_rp)
+       tu_emit_event_write<CHIP>(cmd, cs, FD_STOP_PRIMITIVE_CTRS);
+ 
+-   tu_occlusion_query_draws_begin<CHIP>(cmd, cs);
+    tu_cs_emit_call(cs, &cmd->draw_cs);
+-   tu_occlusion_query_draws_end<CHIP>(cmd, cs);
+ 
+    if (cmd->state.prim_generated_query_running_before_rp)
+       tu_emit_event_write<CHIP>(cmd, cs, FD_START_PRIMITIVE_CTRS);
+@@ -4403,9 +4400,7 @@ tu_cmd_render_sysmem(struct tu_cmd_buffer *cmd,
+ 
+    trace_start_draw_ib_sysmem(&cmd->trace, &cmd->cs, cmd);
+ 
+-   tu_occlusion_query_draws_begin<CHIP>(cmd, &cmd->cs);
+    tu_cs_emit_call(&cmd->cs, &cmd->draw_cs);
+-   tu_occlusion_query_draws_end<CHIP>(cmd, &cmd->cs);
+ 
+    trace_end_draw_ib_sysmem(&cmd->trace, &cmd->cs);
+ 
+@@ -4430,15 +4425,11 @@ tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
+ 
+    tu_autotune::rp_key_opt rp_key = cmd_buffer->device->autotune->emit_preempt_latency_tracking_rp_hash(cmd_buffer);
+ 
+-   tu_occlusion_query_render_begin<CHIP>(cmd_buffer);
+-
+    tu_autotune::rp_ctx_t rp_ctx = NULL;
+    if (use_sysmem_rendering(cmd_buffer, &rp_ctx, rp_key))
+       tu_cmd_render_sysmem<CHIP>(cmd_buffer, rp_ctx);
+    else
+       tu_cmd_render_tiles<CHIP>(cmd_buffer, rp_ctx, fdm_offsets);
+-
+-   tu_occlusion_query_render_end<CHIP>(cmd_buffer);
+ }
+ 
+ static void tu_reset_render_pass(struct tu_cmd_buffer *cmd_buffer)
+@@ -4793,8 +4784,6 @@ tu_BeginCommandBuffer(VkCommandBuffer commandBuffer,
+ 
+       cmd_buffer->inherited_pipeline_statistics =
+          pBeginInfo->pInheritanceInfo->pipelineStatistics;
+-      cmd_buffer->inherited_occlusion_query =
+-         pBeginInfo->pInheritanceInfo->occlusionQueryEnable;
+ 
+       cmd_buffer->state.occlusion_query_may_be_running =
+          pBeginInfo->pInheritanceInfo->occlusionQueryEnable;
+@@ -5314,6 +5303,9 @@ tu_set_descriptor_buffer_offsets(
+       unsigned idx = i + info->firstSet;
+       struct tu_descriptor_set_layout *set_layout = layout->set[idx].layout;
+ 
++      if (!set_layout)
++         continue;
++
+       descriptors_state->set_iova[idx] =
+          (cmd->state.descriptor_buffer_iova[info->pBufferIndices[i]] +
+           info->pOffsets[i]) |
+@@ -6867,9 +6859,7 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+          case SR_NONE:
+             assert(tu_cs_is_empty(&secondary->draw_cs));
+             assert(tu_cs_is_empty(&secondary->draw_epilogue_cs));
+-            TU_CALLX(cmd->device, tu_occlusion_query_execute_begin)(cmd, secondary);
+             tu_cs_add_entries(&cmd->cs, &secondary->cs);
+-            TU_CALLX(cmd->device, tu_occlusion_query_execute_end)(cmd, secondary);
+             TU_CALLX(cmd->device, tu_clone_trace)(cmd, &cmd->cs, &cmd->trace, &secondary->trace);
+             break;
+ 
+@@ -6940,9 +6930,7 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+                tu_reset_render_pass(cmd);
+             }
+ 
+-            TU_CALLX(cmd->device, tu_occlusion_query_execute_begin)(cmd, secondary);
+             tu_cs_add_entries(&cmd->cs, &secondary->cs);
+-            TU_CALLX(cmd->device, tu_occlusion_query_execute_end)(cmd, secondary);
+ 
+             if (secondary->state.suspend_resume == SR_IN_CHAIN_AFTER_PRE_CHAIN ||
+                 secondary->state.suspend_resume == SR_IN_CHAIN) {
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 521ef52cbee..6b7989f17f3 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -650,14 +650,6 @@ struct tu_cmd_state
+ 
+    bool occlusion_query_may_be_running;
+ 
+-   /* The occlusion query begun outside of a render pass, if any, and how its
+-    * samples are counted.
+-    */
+-   struct tu_query_pool *outside_occlusion_query_pool;
+-   uint32_t outside_occlusion_query;
+-   uint64_t own_occlusion_query_iova;
+-   uint64_t rendering_occlusion_query_iova;
+-
+    bool trace_draws_enabled;
+    enum tu_pipeline_type trace_draws_pipeline_type;
+ 
+@@ -734,7 +726,6 @@ struct tu_cmd_buffer
+    VkCommandBufferUsageFlags usage_flags;
+ 
+    VkQueryPipelineStatisticFlags inherited_pipeline_statistics;
+-   bool inherited_occlusion_query;
+ 
+    struct tu_cmd_state state;
+    uint32_t queue_family_index;
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index e0d64e874e6..cb0adf6b001 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3618,15 +3618,72 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
+ }
+ 
+ static VkResult
+-tu_add_to_heap(struct tu_device *dev, struct tu_bo *bo)
++tu_heap_try_add(struct tu_device *dev, uint64_t size)
+ {
+    struct tu_memory_heap *mem_heap = &dev->physical_device->heap;
+-   if (!vk_memory_budget_try_add(dev->physical_device->memory_budget, 0,
+-                                 bo->size, mem_heap->size)) {
++   if (size > mem_heap->size ||
++       !vk_memory_budget_try_add(dev->physical_device->memory_budget, 0,
++                                 size, mem_heap->size)) {
++      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                       "Out of heap memory");
++   }
++   return VK_SUCCESS;
++}
++
++static VkResult
++tu_add_to_heap(struct tu_device *dev, struct tu_bo *bo)
++{
++   VkResult result = tu_heap_try_add(dev, bo->size);
++   if (result != VK_SUCCESS)
+       tu_bo_finish(dev, bo);
++   return result;
++}
++
++static VkResult
++tu_alloc_heap_bo(struct tu_device *dev,
++                 struct vk_object_base *base,
++                 struct tu_bo **out_bo,
++                 uint64_t size,
++                 uint64_t align,
++                 uint64_t client_iova,
++                 VkMemoryPropertyFlags mem_property,
++                 enum tu_bo_alloc_flags flags,
++                 struct tu_sparse_vma *lazy_vma,
++                 const char *name)
++{
++   uint64_t aligned_size = align64(size, os_page_size);
++   if (aligned_size < size)
+       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        "Out of heap memory");
++
++   VkResult result = tu_heap_try_add(dev, aligned_size);
++   if (result != VK_SUCCESS)
++      return result;
++
++   result = tu_bo_init_new_explicit_iova(
++      dev, base, out_bo, aligned_size, align, client_iova, mem_property,
++      flags, lazy_vma, name);
++   if (result != VK_SUCCESS) {
++      vk_memory_budget_sub(dev->physical_device->memory_budget, 0,
++                           aligned_size);
++      return result;
+    }
++
++   /* KGSL may pad mmapsize beyond os_page_size. */
++   if ((*out_bo)->size > aligned_size) {
++      result = tu_heap_try_add(dev, (*out_bo)->size - aligned_size);
++      if (result != VK_SUCCESS) {
++         vk_memory_budget_sub(dev->physical_device->memory_budget, 0,
++                              aligned_size);
++         tu_bo_finish(dev, *out_bo);
++         *out_bo = NULL;
++         return result;
++      }
++   } else if ((*out_bo)->size < aligned_size) {
++      vk_memory_budget_sub(dev->physical_device->memory_budget, 0,
++                           aligned_size - (*out_bo)->size);
++   }
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -3654,7 +3711,7 @@ _tu_init_memory(struct tu_device *device,
+                                   size, align,
+                                   client_address);
+    } else {
+-      result = tu_bo_init_new_explicit_iova(
++      result = tu_alloc_heap_bo(
+          device, &mem->vk.base, &mem->bo, size, align,
+          client_address, mem_property, alloc_flags, NULL, name);
+    }
+@@ -3689,16 +3746,9 @@ tu_create_memory(struct tu_device *device,
+       return result;
+    }
+ 
+-   if (!mem->lazy) {
+-      result = tu_add_to_heap(device, mem->bo);
++   if (!mem->lazy)
+       mem->iova = mem->bo->iova;
+ 
+-      if (result != VK_SUCCESS) {
+-         vk_object_free(&device->vk, NULL, mem);
+-         return result;
+-      }
+-   }
+-
+    *mem_out = mem;
+    return VK_SUCCESS;
+ }
+@@ -3784,12 +3834,6 @@ tu_AllocateMemory(VkDevice _device,
+ 
+    assert(pAllocateInfo->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+ 
+-   struct tu_memory_heap *mem_heap = &device->physical_device->heap;
+-   uint64_t mem_heap_used =
+-      vk_memory_budget_used(device->physical_device->memory_budget, 0);
+-   if (mem_heap_used > mem_heap->size)
+-      return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+-
+    mem = static_cast<struct tu_device_memory *>(vk_device_memory_create(
+       &device->vk, pAllocateInfo, pAllocator, sizeof(*mem)));
+    if (mem == NULL)
+@@ -3834,6 +3878,8 @@ tu_AllocateMemory(VkDevice _device,
+       result =
+          tu_bo_init_dmabuf(device, &mem->bo, pAllocateInfo->allocationSize,
+                            alignment, alloc_flags, fd_info->fd);
++      if (result == VK_SUCCESS)
++         result = tu_add_to_heap(device, mem->bo);
+       if (result == VK_SUCCESS) {
+          /* take ownership and close the fd */
+          close(fd_info->fd);
+@@ -3845,6 +3891,8 @@ tu_AllocateMemory(VkDevice _device,
+       size_t size = lseek(handle->data[0], 0, SEEK_END);
+       result = tu_bo_init_dmabuf(device, &mem->bo, size, alignment, alloc_flags,
+                                  handle->data[0]);
++      if (result == VK_SUCCESS)
++         result = tu_add_to_heap(device, mem->bo);
+ #else
+       result = VK_ERROR_FEATURE_NOT_PRESENT;
+ #endif
+@@ -3884,10 +3932,8 @@ tu_AllocateMemory(VkDevice _device,
+                                name);
+    }
+ 
+-   if (result == VK_SUCCESS && !mem->lazy) {
+-      result = tu_add_to_heap(device, mem->bo);
++   if (result == VK_SUCCESS && !mem->lazy)
+       mem->iova = mem->bo->iova;
+-   }
+ 
+    if (result != VK_SUCCESS) {
+       vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
+@@ -3966,20 +4012,9 @@ tu_allocate_lazy_memory(struct tu_device *dev,
+          snprintf(name, ARRAY_SIZE(name), "lazy vkAlloc(%ldkb)",
+                   static_cast<long>(DIV_ROUND_UP(mem->size, 1024)));
+       result =
+-         tu_bo_init_new_explicit_iova(dev, &mem->vk.base,
+-                                      &mem->bo, mem->size, 0, 0, 0,
+-                                      TU_BO_ALLOC_NO_FLAGS,
+-                                      &mem->lazy_vma, name);
++         tu_alloc_heap_bo(dev, &mem->vk.base, &mem->bo, mem->size, 0, 0, 0,
++                          TU_BO_ALLOC_NO_FLAGS, &mem->lazy_vma, name);
+       mem->lazy_initialized = true;
+-
+-      if (result == VK_SUCCESS) {
+-         result = tu_add_to_heap(dev, mem->bo);
+-
+-         if (result != VK_SUCCESS) {
+-            tu_bo_finish(dev, mem->bo);
+-            mem->bo = NULL;
+-         }
+-      }
+    }
+    mtx_unlock(&mem->lazy_mutex);
+ 
+@@ -4195,8 +4230,11 @@ tu_init_msrtss_attachments(struct tu_device *device,
+        */
+       vk_image_init(&device->vk, &images[i].vk, &image_info);
+ 
+-      TU_CALLX(device, tu_image_init)(device, &images[i], &image_info, DRM_FORMAT_MOD_INVALID, NULL,
+-                                      TU_IMAGE_ID_INTERNAL);
++      VkResult res = TU_CALLX(device, tu_image_init)(device, &images[i], &image_info,
++                                                     DRM_FORMAT_MOD_INVALID, NULL,
++                                                     TU_IMAGE_ID_INTERNAL);
++      if (res != VK_SUCCESS)
++         return res;
+ 
+       if (is_ds) {
+          depth_size = align64(depth_size, images[i].layout[0].base_align);
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index ac092eb6301..bfe41cb8be2 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -795,6 +795,9 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+          if (image->vk.mip_levels != 1 || image->vk.extent.depth != 1)
+             return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+ 
++         if (plane_layouts[i].rowPitch > UINT32_MAX)
++            return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
++
+          plane_layout.offset = plane_layouts[i].offset;
+          plane_layout.pitch = plane_layouts[i].rowPitch;
+          /* arrayPitch is intentionally not consumed here. fdl6_layout_image
+@@ -839,10 +842,10 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+        * add offset manually for extra layouts for planes
+        */
+       if (!plane_layouts && i > 0) {
+-         uint32_t offset = ALIGN_POT(image->total_size, 4096);
+-         for (int i = 0; i < image->vk.mip_levels; i++) {
+-            layout->slices[i].offset += offset;
+-            layout->ubwc_slices[i].offset += offset;
++         uint64_t offset = align64(image->total_size, 4096);
++         for (int level = 0; level < image->vk.mip_levels; level++) {
++            layout->slices[level].offset += offset;
++            layout->ubwc_slices[level].offset += offset;
+          }
+          layout->size += offset;
+       }
+@@ -897,6 +900,9 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+          image->vk.array_layers * sizeof(struct tu_subsampled_metadata);
+    }
+ 
++   if (image->total_size > UINT32_MAX)
++      return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
+    return VK_SUCCESS;
+ }
+ TU_GENX(tu_image_init);
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 56caf924217..e135622d0c4 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -2028,7 +2028,8 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+    if (!cache_hit) {
+       if (builder->create_flags &
+           VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_KHR) {
+-         return VK_PIPELINE_COMPILE_REQUIRED;
++         result = VK_PIPELINE_COMPILE_REQUIRED;
++         goto fail;
+       }
+ 
+       result = tu_compile_shaders(builder->device,
+@@ -2214,6 +2215,15 @@ fail:
+       vk_pipeline_cache_object_unref(&builder->device->vk,
+                                      &nir_shaders->base);
+ 
++   for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
++        stage < ARRAY_SIZE(shaders);
++        stage = static_cast<mesa_shader_stage>(stage + 1)) {
++      if (shaders[stage]) {
++         vk_pipeline_cache_object_unref(&builder->device->vk,
++                                        &shaders[stage]->base);
++      }
++   }
++
+    return result;
+ }
+ 
+@@ -5135,6 +5145,10 @@ tu_compute_pipeline_create(VkDevice device,
+ 
+       nir_shader *nir = tu_spirv_to_nir(dev, pipeline_mem_ctx, flags,
+                                         stage_info, &key, MESA_SHADER_COMPUTE);
++      if (!nir) {
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto fail;
++      }
+ 
+       nir_initial_disasm = executable_info ?
+          nir_shader_as_str(nir, pipeline->base.executables_mem_ctx) : NULL;
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index e80b8935be9..d4b53a1e350 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -119,8 +119,6 @@ struct alignas(8) accel_struct_slot {
+ 
+ #define occlusion_query_iova(pool, query, field)                           \
+    query_iova(struct occlusion_query_slot, pool, query, field)
+-#define occlusion_query_slot_iova(pool, query)                             \
+-   (pool->bo->iova + pool->query_stride * (query))
+ #define occlusion_query_addr(pool, query, field)                           \
+    query_addr(struct occlusion_query_slot, pool, query, field)
+ 
+@@ -1097,19 +1095,30 @@ tu_ResetQueryPool(VkDevice device,
+ }
+ TU_GENX(tu_ResetQueryPool);
+ 
+-/* Resume counting samples into the occlusion query slot at slot_iova: the
+- * begin half of a ZPASS_DONE event pair, which emit_occlusion_query_pause()
+- * closes and adds to the slot's result. The pair is emitted around draws that
+- * run on one tile at a time (draw_cs, or each tile's call of it), so each
+- * tile's samples are added on their own.
+- */
+ template <chip CHIP>
+ static void
+-emit_occlusion_query_resume(struct tu_cmd_buffer *cmdbuf,
+-                            struct tu_cs *cs,
+-                            uint64_t slot_iova)
++emit_begin_occlusion_query(struct tu_cmd_buffer *cmdbuf,
++                           struct tu_query_pool *pool,
++                           uint32_t query)
+ {
+-   uint64_t begin_iova = slot_iova + offsetof(struct occlusion_query_slot, begin);
++   /* From the Vulkan 1.1.130 spec:
++    *
++    *    A query must begin and end inside the same subpass of a render pass
++    *    instance, or must both begin and end outside of a render pass
++    *    instance.
++    *
++    * Unlike on an immediate-mode renderer, Turnip renders all tiles on
++    * vkCmdEndRenderPass, not individually on each vkCmdDraw*. As such, if a
++    * query begins/ends inside the same subpass of a render pass, we need to
++    * record the packets on the secondary draw command stream. cmdbuf->draw_cs
++    * is then run on every tile during render, so we just need to accumulate
++    * sample counts in slot->result to compute the query result.
++    */
++   struct tu_cs *cs = cmdbuf->state.pass ? &cmdbuf->draw_cs : &cmdbuf->cs;
++   cmdbuf->state.occlusion_query_may_be_running = true;
++   cmdbuf->state.dirty |= TU_CMD_DIRTY_DISABLE_FS | TU_CMD_DIRTY_LRZ;
++
++   uint64_t begin_iova = occlusion_query_iova(pool, query, begin);
+ 
+    tu_cs_emit_regs(cs,
+                    A6XX_RB_SAMPLE_COUNTER_CNTL(.copy = true));
+@@ -1130,43 +1139,26 @@ emit_occlusion_query_resume(struct tu_cmd_buffer *cmdbuf,
+                                        .write_sample_count = true).value);
+       tu_cs_emit_qw(cs, begin_iova);
+ 
+-      /* ZPASS_DONE events should come in begin-end pairs. The corresponding
+-       * ZPASS_DONE event will be emitted in emit_occlusion_query_pause(). We
+-       * note the use of ZPASS_DONE on the state object, enabling autotuner to
+-       * optimize its own events.
++      /* ZPASS_DONE events should come in begin-end pairs. When emitting and
++       * occlusion query outside of a renderpass, we emit a fake end event that
++       * closes the previous one since the autotuner's ZPASS_DONE use could end
++       * up causing problems. This events writes into the end field of the query
++       * slot, but it will be overwritten by events in emit_end_occlusion_query
++       * with the proper value.
++       * When inside a renderpass, the corresponding ZPASS_DONE event will be
++       * emitted in emit_end_occlusion_query. We note the use of ZPASS_DONE on
++       * the state object, enabling autotuner to optimize its own events.
+        */
+-      cmdbuf->state.rp.has_zpass_done_sample_count_write_in_rp = true;
+-   }
+-}
+-
+-template <chip CHIP>
+-static void
+-emit_begin_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+-                           struct tu_query_pool *pool,
+-                           uint32_t query)
+-{
+-   /* From the Vulkan 1.1.130 spec:
+-    *
+-    *    A query must begin and end inside the same subpass of a render pass
+-    *    instance, or must both begin and end outside of a render pass
+-    *    instance.
+-    *
+-    * Unlike on an immediate-mode renderer, Turnip renders all tiles on
+-    * vkCmdEndRenderPass, not individually on each vkCmdDraw*. As such, if a
+-    * query begins/ends inside the same subpass of a render pass, we need to
+-    * record the packets on the secondary draw command stream. cmdbuf->draw_cs
+-    * is then run on every tile during render, so we just need to accumulate
+-    * sample counts in slot->result to compute the query result.
+-    */
+-   cmdbuf->state.occlusion_query_may_be_running = true;
+-   cmdbuf->state.dirty |= TU_CMD_DIRTY_DISABLE_FS | TU_CMD_DIRTY_LRZ;
+-
+-   if (cmdbuf->state.pass) {
+-      emit_occlusion_query_resume<CHIP>(cmdbuf, &cmdbuf->draw_cs,
+-                                        occlusion_query_slot_iova(pool, query));
+-   } else {
+-      cmdbuf->state.outside_occlusion_query_pool = pool;
+-      cmdbuf->state.outside_occlusion_query = query;
++      if (!cmdbuf->state.pass) {
++         tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 3);
++         tu_cs_emit(cs, CP_EVENT_WRITE7_0(.event = ZPASS_DONE,
++                                          .write_sample_count = true,
++                                          .sample_count_end_offset = true,
++                                          .write_accum_sample_count_diff = true).value);
++         tu_cs_emit_qw(cs, begin_iova);
++      } else {
++         cmdbuf->state.rp.has_zpass_done_sample_count_write_in_rp = true;
++      }
+    }
+ }
+ 
+@@ -1503,17 +1495,13 @@ tu_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
+ }
+ TU_GENX(tu_CmdBeginQueryIndexedEXT);
+ 
+-/* Pause counting samples into the occlusion query slot at slot_iova, closing
+- * the pair that emit_occlusion_query_resume() began, and add the samples
+- * counted between them to the slot's result.
+- */
+ template <chip CHIP>
+ static void
+-emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+-                           struct tu_cs *cs,
+-                           uint64_t slot_iova)
++emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
++                         struct tu_query_pool *pool,
++                         uint32_t query)
+ {
+-   /* Pausing happens in a few steps:
++   /* Ending an occlusion query happens in a few steps:
+     *    1) Set the slot->end to UINT64_MAX.
+     *    2) Set up the SAMPLE_COUNT registers and trigger a CP_EVENT_WRITE to
+     *       write the current sample count value into slot->end.
+@@ -1521,10 +1509,19 @@ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+     *       UINT64_MAX before continuing via CP_WAIT_REG_MEM.
+     *    4) Accumulate the results of the query (slot->end - slot->begin) into
+     *       slot->result.
++    *    5) If vkCmdEndQuery is *not* called from within the scope of a render
++    *       pass, set the slot's available bit since the query is now done.
++    *    6) If vkCmdEndQuery *is* called from within the scope of a render
++    *       pass, we cannot mark as available yet since the commands in
++    *       draw_cs are not run until vkCmdEndRenderPass.
+     */
+-   uint64_t begin_iova = slot_iova + offsetof(struct occlusion_query_slot, begin);
+-   uint64_t result_iova = slot_iova + offsetof(struct occlusion_query_slot, result);
+-   uint64_t end_iova = slot_iova + offsetof(struct occlusion_query_slot, end);
++   const struct tu_render_pass *pass = cmdbuf->state.pass;
++   struct tu_cs *cs = pass ? &cmdbuf->draw_cs : &cmdbuf->cs;
++
++   uint64_t available_iova = query_available_iova(pool, query);
++   uint64_t begin_iova = occlusion_query_iova(pool, query, begin);
++   uint64_t result_iova = occlusion_query_iova(pool, query, result);
++   uint64_t end_iova = occlusion_query_iova(pool, query, end);
+ 
+    if (!cmdbuf->device->physical_device->info->props.has_event_write_sample_count) {
+       tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 4);
+@@ -1566,6 +1563,20 @@ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+ 
+       tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+    } else {
++      /* When outside of renderpass, potential autotuner activity can cause
++       * interference between ZPASS_DONE event pairs. In that case, like at the
++       * beginning of the occlusion query, a fake ZPASS_DONE event is emitted to
++       * compose a begin-end event pair. The first event will write into the end
++       * field, but that will be overwritten by the second ZPASS_DONE which will
++       * also handle the diff accumulation.
++       */
++      if (!cmdbuf->state.pass) {
++         tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 3);
++         tu_cs_emit(cs, CP_EVENT_WRITE7_0(.event = ZPASS_DONE,
++                                          .write_sample_count = true).value);
++         tu_cs_emit_qw(cs, end_iova);
++      }
++
+       tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 3);
+       tu_cs_emit(cs, CP_EVENT_WRITE7_0(.event = ZPASS_DONE,
+                                        .write_sample_count = true,
+@@ -1575,26 +1586,8 @@ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+ 
+       emit_counter_barrier<CHIP>(cs);
+    }
+-}
+-
+-template <chip CHIP>
+-static void
+-emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+-                         struct tu_query_pool *pool,
+-                         uint32_t query)
+-{
+-   /* If vkCmdEndQuery is *not* called from within the scope of a render pass,
+-    * the render passes the query contained have counted its samples, and the
+-    * slot's available bit can be set since the query is now done. If it *is*
+-    * called from within the scope of a render pass, we cannot mark it as
+-    * available yet since the commands in draw_cs are not run until
+-    * vkCmdEndRenderPass.
+-    */
+-   struct tu_cs *cs = &cmdbuf->cs;
+-   if (cmdbuf->state.pass) {
+-      emit_occlusion_query_pause<CHIP>(cmdbuf, &cmdbuf->draw_cs,
+-                                       occlusion_query_slot_iova(pool, query));
+ 
++   if (pass)
+       /* Technically, queries should be tracked per-subpass, but here we track
+        * at the render pass level to simply the code a bit. This is safe
+        * because the only commands that use the available bit are
+@@ -1602,11 +1595,6 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+        * cannot be invoked from inside a render pass scope.
+        */
+       cs = &cmdbuf->draw_epilogue_cs;
+-   } else {
+-      assert(cmdbuf->state.outside_occlusion_query_pool == pool &&
+-             cmdbuf->state.outside_occlusion_query == query);
+-      cmdbuf->state.outside_occlusion_query_pool = NULL;
+-   }
+ 
+    if (cmdbuf->device->physical_device->info->props.has_event_write_sample_count) {
+       /* ZPASS_DONE with write_accum_sample_count_diff accumulates the result asynchronously,
+@@ -1618,11 +1606,11 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+                                        .write_src = EV_WRITE_USER_32B,
+                                        .write_dst = EV_DST_RAM,
+                                        .write_enabled = true).value);
+-      tu_cs_emit_qw(cs, query_available_iova(pool, query));
++      tu_cs_emit_qw(cs, available_iova);
+       tu_cs_emit(cs, 0x1);
+    } else {
+       tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 4);
+-      tu_cs_emit_qw(cs, query_available_iova(pool, query));
++      tu_cs_emit_qw(cs, available_iova);
+       tu_cs_emit_qw(cs, 0x1);
+    }
+ 
+@@ -1630,162 +1618,6 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+    cmdbuf->state.dirty |= TU_CMD_DIRTY_DISABLE_FS | TU_CMD_DIRTY_LRZ;
+ }
+ 
+-/* The slot that cmd counts the samples of an occlusion query begun outside of
+- * render passes into, 0 if there is none.
+- */
+-static uint64_t
+-get_outside_occlusion_query_iova(struct tu_cmd_buffer *cmd)
+-{
+-   if (cmd->state.outside_occlusion_query_pool) {
+-      /* The query cmd began itself. */
+-      return occlusion_query_slot_iova(cmd->state.outside_occlusion_query_pool,
+-                                       cmd->state.outside_occlusion_query);
+-   }
+-
+-   if (cmd->inherited_occlusion_query) {
+-      /* A secondary that may run inside a query begun by the command buffer
+-       * executing it counts into a slot of its own, which that command buffer
+-       * adds to its count after executing it.
+-       */
+-      if (!cmd->state.own_occlusion_query_iova) {
+-         /* tu_cs_alloc() aligns to the size, which must be a power of two. */
+-         static_assert(sizeof(struct occlusion_query_slot) <= 16 * 4);
+-         struct tu_cs_memory memory;
+-         tu_cs_set_writeable(&cmd->sub_cs, true);
+-         VkResult result = tu_cs_alloc(&cmd->sub_cs, 1, 16, &memory);
+-         tu_cs_set_writeable(&cmd->sub_cs, false);
+-         if (result != VK_SUCCESS) {
+-            vk_command_buffer_set_error(&cmd->vk, result);
+-            return 0;
+-         }
+-         cmd->state.own_occlusion_query_iova = memory.iova;
+-      }
+-
+-      return cmd->state.own_occlusion_query_iova;
+-   }
+-
+-   return 0;
+-}
+-
+-/* An occlusion query begun outside of a render pass is counted when each
+- * render pass it contains is rendered, with a ZPASS_DONE pair around the draws
+- * of each tile, or of the SYSMEM render pass: GMEM rendering can be preempted
+- * between tiles, and the sample count isn't kept across the switch, so no pair
+- * may stay open across tiles. Only draws count samples, and a query contains
+- * whole render passes, so one that is active when a render pass is rendered
+- * contains every suspended and resumed part of it, wherever they were recorded.
+- */
+-template <chip CHIP>
+-void
+-tu_occlusion_query_render_begin(struct tu_cmd_buffer *cmd)
+-{
+-   /* A secondary command buffer that begins an occlusion query in this render
+-    * pass can't be executed while one is active
+-    * (VUID-vkCmdExecuteCommands-pCommandBuffers-00105), so nothing would read
+-    * its own slot, and the pair counting into it would be around the query's.
+-    */
+-   if (!cmd->state.outside_occlusion_query_pool &&
+-       cmd->state.rp.has_zpass_done_sample_count_write_in_rp)
+-      return;
+-
+-   cmd->state.rendering_occlusion_query_iova =
+-      get_outside_occlusion_query_iova(cmd);
+-
+-   /* The autotuner's ZPASS_DONE events go around ours. */
+-   if (cmd->state.rendering_occlusion_query_iova &&
+-       cmd->device->physical_device->info->props.has_event_write_sample_count)
+-      cmd->state.rp.has_zpass_done_sample_count_write_in_rp = true;
+-}
+-TU_GENX(tu_occlusion_query_render_begin);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_render_end(struct tu_cmd_buffer *cmd)
+-{
+-   cmd->state.rendering_occlusion_query_iova = 0;
+-}
+-TU_GENX(tu_occlusion_query_render_end);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_draws_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+-{
+-   uint64_t iova = cmd->state.rendering_occlusion_query_iova;
+-   if (iova)
+-      emit_occlusion_query_resume<CHIP>(cmd, cs, iova);
+-}
+-TU_GENX(tu_occlusion_query_draws_begin);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_draws_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+-{
+-   uint64_t iova = cmd->state.rendering_occlusion_query_iova;
+-   if (iova)
+-      emit_occlusion_query_pause<CHIP>(cmd, cs, iova);
+-}
+-TU_GENX(tu_occlusion_query_draws_end);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_execute_begin(struct tu_cmd_buffer *cmd,
+-                                 struct tu_cmd_buffer *secondary)
+-{
+-   uint64_t secondary_iova = secondary->state.own_occlusion_query_iova;
+-   if (!secondary_iova || !get_outside_occlusion_query_iova(cmd))
+-      return;
+-
+-   /* Every execution of the secondary shares its slot, which is safe because
+-    * executions never overlap: even with
+-    * VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, Turnip has one graphics
+-    * queue, and an emulated second queue shares its submit queue. A previous
+-    * execution's ZPASS_DONE events may still be adding to the slot though,
+-    * and WFIs and memory waits don't wait for them.
+-    */
+-   if (cmd->device->physical_device->info->props.has_event_write_sample_count)
+-      tu7_wait_for_rb_done(&cmd->cs, CP_SET_THREAD_BR, true);
+-
+-   tu_cs_emit_pkt7(&cmd->cs, CP_MEM_WRITE, 4);
+-   tu_cs_emit_qw(&cmd->cs, secondary_iova + offsetof(struct occlusion_query_slot, result));
+-   tu_cs_emit_qw(&cmd->cs, 0);
+-}
+-TU_GENX(tu_occlusion_query_execute_begin);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_execute_end(struct tu_cmd_buffer *cmd,
+-                               struct tu_cmd_buffer *secondary)
+-{
+-   uint64_t secondary_iova = secondary->state.own_occlusion_query_iova;
+-   if (!secondary_iova)
+-      return;
+-
+-   uint64_t iova = get_outside_occlusion_query_iova(cmd);
+-   if (!iova)
+-      return;
+-
+-   uint64_t result_iova = iova + offsetof(struct occlusion_query_slot, result);
+-   uint64_t secondary_result_iova =
+-      secondary_iova + offsetof(struct occlusion_query_slot, result);
+-
+-   /* ZPASS_DONE events add to both results asynchronously, the secondary's
+-    * from its render passes and ours from the ones before it.
+-    */
+-   if (cmd->device->physical_device->info->props.has_event_write_sample_count)
+-      tu7_wait_for_rb_done(&cmd->cs, CP_SET_THREAD_BR, true);
+-
+-   /* result (dst) = result (srcA) + the secondary's result (srcB) */
+-   tu_cs_emit_pkt7(&cmd->cs, CP_MEM_TO_MEM, 7);
+-   tu_cs_emit(&cmd->cs, CP_MEM_TO_MEM_0_DOUBLE |
+-                        CP_MEM_TO_MEM_0_WAIT_FOR_MEM_WRITES);
+-   tu_cs_emit_qw(&cmd->cs, result_iova);
+-   tu_cs_emit_qw(&cmd->cs, result_iova);
+-   tu_cs_emit_qw(&cmd->cs, secondary_result_iova);
+-
+-   tu_cs_emit_pkt7(&cmd->cs, CP_WAIT_MEM_WRITES, 0);
+-}
+-TU_GENX(tu_occlusion_query_execute_end);
+-
+ /* PRIMITIVE_CTRS is used for two distinct queries:
+  * - VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT
+  * - VK_QUERY_TYPE_PIPELINE_STATISTICS
+diff --git a/src/freedreno/vulkan/tu_query_pool.h b/src/freedreno/vulkan/tu_query_pool.h
+index fcf14dbb1ec..b1c004fd484 100644
+--- a/src/freedreno/vulkan/tu_query_pool.h
++++ b/src/freedreno/vulkan/tu_query_pool.h
+@@ -65,33 +65,4 @@ struct tu_query_pool
+ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_query_pool, vk.base, VkQueryPool,
+                                VK_OBJECT_TYPE_QUERY_POOL)
+ 
+-/* Before and after rendering a render pass. */
+-template <chip CHIP>
+-void
+-tu_occlusion_query_render_begin(struct tu_cmd_buffer *cmd);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_render_end(struct tu_cmd_buffer *cmd);
+-
+-/* Around each call of draw_cs while rendering, in cs. */
+-template <chip CHIP>
+-void
+-tu_occlusion_query_draws_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_draws_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+-
+-/* Around executing a secondary. */
+-template <chip CHIP>
+-void
+-tu_occlusion_query_execute_begin(struct tu_cmd_buffer *cmd,
+-                                 struct tu_cmd_buffer *secondary);
+-
+-template <chip CHIP>
+-void
+-tu_occlusion_query_execute_end(struct tu_cmd_buffer *cmd,
+-                               struct tu_cmd_buffer *secondary);
+-
+ #endif /* TU_QUERY_POOL_H */
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index f13fb8a7b13..cb30540592c 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3763,9 +3763,15 @@ tu_shader_create(struct tu_device *dev,
+ 
+    struct ir3_shader *ir3_shader =
+       ir3_shader_from_nir(dev->compiler, nir, &options);
++   VkResult result;
+ 
+    shader->variant =
+       ir3_shader_create_variant(ir3_shader, ir3_key, executable_info);
++   if (!shader->variant) {
++      ir3_shader_destroy(ir3_shader);
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail;
++   }
+ 
+    if (ir3_exceeds_safe_constlen(shader->variant)) {
+       struct ir3_shader_key safe_constlen_key = *ir3_key;
+@@ -3773,6 +3779,11 @@ tu_shader_create(struct tu_device *dev,
+       shader->safe_const_variant =
+          ir3_shader_create_variant(ir3_shader, &safe_constlen_key,
+                                    executable_info);
++      if (!shader->safe_const_variant) {
++         ir3_shader_destroy(ir3_shader);
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto fail;
++      }
+    }
+ 
+    ir3_shader_destroy(ir3_shader);
+@@ -3842,14 +3853,23 @@ tu_shader_create(struct tu_device *dev,
+       break;
+    }
+ 
+-   VkResult result = tu_upload_shader(dev, shader);
+-   if (result != VK_SUCCESS) {
+-      tu_shader_destroy(dev, shader);
+-      return result;
+-   }
++   result = tu_upload_shader(dev, shader);
++   if (result != VK_SUCCESS)
++      goto fail;
+ 
+    *shader_out = shader;
+    return VK_SUCCESS;
++
++fail:
++   if (shader->variant)
++      ralloc_free(const_cast<struct ir3_shader_variant *>(shader->variant));
++   if (shader->safe_const_variant) {
++      ralloc_free(
++         const_cast<struct ir3_shader_variant *>(shader->safe_const_variant));
++   }
++   vk_pipeline_cache_object_finish(&shader->base);
++   vk_free(&dev->vk.alloc, shader);
++   return result;
+ }
+ 
+ static void
+@@ -4086,10 +4106,12 @@ fail:
+    for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < MESA_SHADER_STAGES;
+         stage = static_cast<mesa_shader_stage>(stage + 1)) {
+       if (shaders[stage]) {
+-         tu_shader_destroy(device, shaders[stage]);
++         vk_pipeline_cache_object_unref(&device->vk, &shaders[stage]->base);
++         shaders[stage] = NULL;
+       }
+       if (nir_out && nir_out[stage]) {
+          ralloc_free(nir_out[stage]);
++         nir_out[stage] = NULL;
+       }
+    }
+ 
+diff --git a/src/util/perf/gpuvis_trace_utils.h b/src/util/perf/gpuvis_trace_utils.h
+index 5ebf9777ca9..5f5601d553e 100644
+--- a/src/util/perf/gpuvis_trace_utils.h
++++ b/src/util/perf/gpuvis_trace_utils.h
+@@ -644,12 +644,13 @@ GPUVIS_EXTERN int gpuvis_trigger_capture_and_keep_tracing( char *filename, size_
+ 
+     if ( gpuvis_tracing_on() )
+     {
++        struct tm tm_buf;
+         char datetime[ 128 ];
+         char cmd[ PATH_MAX ];
+         char exebuf[ PATH_MAX ];
+         const char *exename = NULL;
+         time_t t = time( NULL );
+-        struct tm *tmp = localtime( &t );
++        struct tm *tmp = localtime_r( &t, &tm_buf );
+ 
+         strftime( datetime, sizeof( datetime ), "%Y-%m-%d_%H-%M-%S", tmp );
+         datetime[ sizeof( datetime ) - 1 ] = 0;
+diff --git a/src/util/u_cpu_detect.c b/src/util/u_cpu_detect.c
+index 7c16a79c982..da3a45ff7fc 100644
+--- a/src/util/u_cpu_detect.c
++++ b/src/util/u_cpu_detect.c
+@@ -577,7 +577,7 @@ get_cpu_topology(bool zen)
+ 
+       uint32_t L3_found[UTIL_MAX_CPUS] = {0};
+       uint32_t num_L3_caches = 0;
+-      util_affinity_mask *L3_affinity_masks = NULL;
++      static util_affinity_mask L3_affinity_masks[UTIL_MAX_CPUS];
+ 
+       /* Query APIC IDs from each CPU core.
+        *
+@@ -645,10 +645,6 @@ get_cpu_topology(bool zen)
+             if (idx == -1) {
+                idx = num_L3_caches;
+                L3_found[num_L3_caches++] = l3_id;
+-               L3_affinity_masks = realloc(L3_affinity_masks, sizeof(util_affinity_mask) * num_L3_caches);
+-               if (!L3_affinity_masks)
+-                  return;
+-               memset(&L3_affinity_masks[num_L3_caches - 1], 0, sizeof(util_affinity_mask));
+             }
+             util_cpu_caps.cpu_to_L3[i] = idx;
+             L3_affinity_masks[idx][i / 32] |= cpu_bit;
+@@ -658,7 +654,7 @@ get_cpu_topology(bool zen)
+       }
+ 
+       util_cpu_caps.num_L3_caches = num_L3_caches;
+-      util_cpu_caps.L3_affinity_mask = L3_affinity_masks;
++      util_cpu_caps.L3_affinity_mask = num_L3_caches ? L3_affinity_masks : NULL;
+ 
+       if (saved) {
+          if (debug_get_option_dump_cpu()) {
+diff --git a/src/util/u_printf.c b/src/util/u_printf.c
+index 07cc61e2fa5..24b31714d54 100644
+--- a/src/util/u_printf.c
++++ b/src/util/u_printf.c
+@@ -281,13 +281,16 @@ u_printf_impl(FILE *out, const char *buffer, size_t buffer_size,
+             /* For vector integers, replace the conversion specifier with
+              * the platform-correct PRI macro (e.g. PRIi8 for char). OpenCL
+              * long is 64 bits, but a host long can be 32 bits, so a 64-bit
+-             * scalar gets the PRI macro in place of its l modifier too. */
+-            if (!is_float && (vec_pos != NULL || elmt_size == 8)) {
++             * scalar gets the PRI macro in place of its l, z or t modifier
++             * too. size_t and ptrdiff_t follow the device address bits, not
++             * the host's, so a 32-bit z or t scalar gets it as well. */
++            if (!is_float && (vec_pos != NULL || elmt_size == 8 ||
++                              strpbrk(print_str, "zt"))) {
+                size_t slen = strlen(print_str);
+                char conv = print_str[slen - 1];
+                const char *pri = get_pri_conversion(elmt_size, conv);
+                if (pri) {
+-                  if (vec_pos == NULL && print_str[slen - 2] == 'l')
++                  if (vec_pos == NULL && strchr("lzt", print_str[slen - 2]))
+                      slen--;
+                   memcpy(&print_str[slen - 1], pri, strlen(pri) + 1);
+                }
+diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
+index 079299820cc..be4280b2e25 100644
+--- a/src/vulkan/wsi/wsi_common_win32.cpp
++++ b/src/vulkan/wsi/wsi_common_win32.cpp
+@@ -603,7 +603,8 @@ wsi_win32_image_init(VkDevice device_h,
+    if (chain->dxgi)
+       return VK_SUCCESS;
+ 
+-   chain->chain_dc = GetDC(chain->wnd);
++   if (!chain->chain_dc)
++      chain->chain_dc = GetDC(chain->wnd);
+    image->sw.dc = CreateCompatibleDC(chain->chain_dc);
+    HBITMAP bmp = NULL;
+ 
+@@ -654,7 +655,8 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
+    for (uint32_t i = 0; i < chain->base.image_count; i++)
+       wsi_win32_image_finish(chain, allocator, &chain->images[i]);
+ 
+-   DeleteDC(chain->chain_dc);
++   if (chain->chain_dc)
++      ReleaseDC(chain->wnd, chain->chain_dc);
+ 
+    if (chain->surface->current_swapchain == chain)
+       chain->surface->current_swapchain = NULL;

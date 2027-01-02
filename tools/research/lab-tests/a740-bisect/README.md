@@ -135,3 +135,15 @@ O `rv-oqq` ainda recebe mais 4 aberturas.
 **Ressalva do Valhalla:** durante parte da noite, um leitor antigo de dmesg duplicou linhas. Contagens de ANY acima de zero podem estar infladas; zero continua zero.
 
 `rv-a51.patch` é a 5.10.20.2 com só o `a51bb292f1b` revertido. É o revert mínimo, para confirmar e para o relato ao upstream.
+
+## Lab `a740main` (02/01/2027, pedido do Valhalla)
+
+O `lab-a740main.patch` traz a Mesa `main` em `0a72b89a4fd` (07/12/2026), com a série da 5.10.20.2 e o `0017` do
+rascunho da 5.10.21.1.
+
+- Desde o `34e5db8`, 64 commits mudaram `src/freedreno`, `src/vulkan`, `src/compiler`, `src/util` ou `include`. Entre
+  eles está o trabalho de ir3 para a7xx do MR 47224 (`92fa93ea`, `efae8a08`, `59d564c7` e `58359c28`).
+- O segundo trecho do `0007` não entra, porque o `989328d72a5` do upstream já corrige o mesmo caminho em
+  `tu_shader_create`.
+- Compila para Android no host.
+- Ainda não foi testado no aparelho. O Valhalla vai compará-lo com o `rv-oqq` no BOTW e no Red Dead.
