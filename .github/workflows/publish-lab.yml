@@ -10,6 +10,9 @@ name: Publish lab pre-release
 # turnip_amaral_<mesa>_v<revisão>[_oneUI]_lab-<nome>.zip, com o packageVersion
 # terminado em -lab-<nome>. Nenhum arquivo do caminho de release muda.
 #
+# Com publish=false, só compila: o ZIP e o LAB_MANIFEST ficam como artefato
+# lab-<variante> do run (30 dias), para testar antes de publicar.
+#
 # Nunca vira candidata nem Latest: o nome do ZIP e o manifesto não batem com
 # verify_release_bundle.py, e este workflow confere que a Latest não mudou.
 
@@ -30,6 +33,10 @@ on:
         type: choice
         options: [standard, both]
         default: standard
+      publish:
+        description: 'Publicar como pré-release (false: só compila e deixa o ZIP como artefato do run, para testar antes)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -122,6 +129,7 @@ jobs:
 
   publish:
     needs: build
+    if: inputs.publish
     runs-on: ubuntu-24.04
     permissions:
       contents: write
