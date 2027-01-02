@@ -14,6 +14,8 @@
 **Symptom**
 - The GPU hangs and the kernel reports GPU faults.
 - The game closes in nearly every run.
+- The kernel reports KGSL hang status `00E30405` for the Turnip context in most of the reports. `00C20405`,
+  `00E30485` and `00800005` appear a few times.
 - The same build based on Mesa 8e0f6be never hangs (0 of 5 runs, several rounds).
 
 **Bisect**

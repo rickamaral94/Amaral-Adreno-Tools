@@ -28,6 +28,13 @@ A próxima versão é a **5.10.21.1**, e o ZIP sai como `turnip_amaral_27.0.0-de
    3. qualificação;
    4. `promote-candidate.yml`.
 
+## Testes de aparelho já feitos (Valhalla, 02/01/2027)
+
+- `rv-oqq` no Red Dead: 5 de 5 aberturas limpas.
+- `rv-oqq` em 12 jogos do Eden: todos abriram até o título, sem travas, com a imagem igual a olho e o FPS no limite do
+  jogo, como na 5.9.19.1.
+- Assinatura da trava nas versões ruins: status KGSL `00E30405` na maioria das linhas do contexto do Turnip.
+
 ## Antes de promover
 
 O `valhalla` roda ou vai rodar:
