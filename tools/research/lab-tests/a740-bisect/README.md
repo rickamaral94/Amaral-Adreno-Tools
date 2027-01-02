@@ -81,3 +81,30 @@ Pontos e reverts da rodada 3:
 O `7a43431e65f` ("tu: Enable generic clear on all A7XX") fica fora. `has_generic_clear=0` já travou na 5.10.20.2, e a chave `nogenclear` do lab cobre o mesmo teste.
 
 Os commits do trecho 307 a 382 que tocam `src/freedreno` são estes: 7a43431e, d4fa0bb9, e95c868c, 55875927, f059877, bbbda0aa, f490b672, 71b1ea63, 64610043, bd7fda0b, 1fb39f03, 674f7994, f53fafe8, 9a0035bb, 2207002d, 5aaf4146, cebb8eac, b8898c36, 27a7e301, bc467221, 42ebaf85, 8212596d, 0dd04efa, a788d2fe, a51bb292, 51310dda, 34ac5bb8, b3068ad7, df4ac901, c0eb605a, 95d89eb3, b919d774, d1186f22, bbc69d54, e8933196, 37af98ad, 7578f49e, d52d64fa, 2a36486c, c3e169fe, f657bc38, ae269c12 e 4a8bf17d. O trecho também tem mudanças em NIR e em `src/vulkan`.
+
+## Rodada 3 (Valhalla, 02/01/2027): trecho encontrado
+
+Red Dead, 76 s, 1 abertura por braço, digests conferidos:
+
+| Braço | Resultado | Travas ANY |
+| --- | --- | --- |
+| `rv-oq` | aberto | 0 |
+| `bis-p325` | aberto | 0 |
+| `bis-p344` | fechou | 8 |
+| `bis-p363` | fechou | 23 |
+| `rv-ei` | aberto, mas reprovado | 31 |
+| `bis-p382` com `has_generic_clear=0` | fechou | 49 |
+| 5.9.19.1 | aberto | 0 |
+
+- O primeiro commit ruim está entre o 326 e o 344.
+- Nesse trecho, o que muda em tempo de execução no A740 são `0dd04efaaf4`, `a788d2fe94e` e `a51bb292f1b`, a contagem de amostras por tile.
+- A 5.10.20.2 sem esses três (`rv-oq`) não travou.
+- A chave `oqold` da rodada 1 não cobria nenhum dos três, porque voltava mudanças anteriores das consultas.
+- Por enquanto é só 1 abertura por braço limpo; o Valhalla confirma com mais 4.
+
+Para separar o culpado:
+
+| Pacote | O que volta |
+| --- | --- |
+| `rv-at.patch` | só `0dd04efaaf4` (autotune) |
+| `rv-oqq.patch` | só `a51bb292f1b` e `a788d2fe94e` (consultas de oclusão) |
