@@ -7,29 +7,23 @@ A [Latest](https://github.com/rickamaral94/Amaral-Adreno-Tools/releases/latest)
 permanece o controle estável publicado. A linha atual de desenvolvimento é uma
 **candidata**, sem CTS/hardware/A-B concluídos. Não há promessa de ganho de FPS.
 
-## Estado em 01/01/2027
+## Estado em 02/01/2027
 
-A Latest voltou para a **5.9.19.2**, por decisão do Rick. A série 5.10 (5.10.20.1 e 5.10.20.2) trava a GPU no
-A740 com o Red Dead Redemption no Eden e com o FC 27. A trava vem da base Mesa nova, e a investigação está em
-`tools/research/lab-tests/a740-eden-hang/`. As releases 5.10 continuam publicadas, para A/B.
+A Latest continua **5.9.19.2**. A trava da série 5.10 no A740 (Red Dead Redemption no Eden) foi isolada: ela vem do
+commit upstream `a51bb292f1b`, que passou a contar por tile as consultas de oclusão começadas fora do render pass. A
+**5.10.21.1** reverte esse commit e sai como pré-release para A/B. O bisect está em
+`tools/research/lab-tests/a740-bisect/`.
 
 ## Última candidata
 
-**5.10.20.2** (retirada da Latest): Mesa `27.0.0-devel`, commit
-`34e5db8952f1ab54c9559cb9c8580ab6acd25218` (main de 27/12/2026), headers Vulkan `1.4.370`. É a mesma base da 5.10.20.1.
-- `0016` ampliado: no A7XX, todas as escritas não-contexto do RB (`0x8e00`–`0x8fff`) passam a sair só no BR, por
-  `CP_COND_REG_EXEC`. Isso cobre `RB_CCU_CNTL`, `RB_RBP_CNTL` e os demais magic regs do RB, que geravam os avisos AHB
-  no KGSL do A740. Para A/B, `TU_A7XX_CCU_CNTL=both` volta ao comportamento do upstream.
-- Base Mesa nova desde a 5.10.20.1: entre outros, a correção ir3 das constantes de VS no A740 e o clear genérico no
-  A7XX. O `0009` saiu (já está no upstream), e o `0002` ficou só com o perfil do A825.
-
-CTS e VVL: not-run. A Latest é a 5.9.19.2. Veja as
-[notas](docs/releases/mesa-27.0.0-devel-v5.10.20.2.md).
-
-Os defaults de GCM, suballocadores e regras BOTW/TOTK voltam ao upstream.
-As extensões Amaral de profundidade não são expostas sem qualificação do caminho
-habilitado. Os patches anteriores ficam preservados como pesquisa, fora do build.
-Essa retirada também pode afetar workloads: compare com a Latest anterior.
+**5.10.21.1** (pré-release): Mesa `27.0.0-devel`, commit `34e5db8952f1ab54c9559cb9c8580ab6acd25218`, headers Vulkan
+`1.4.370`. É a mesma base da 5.10.20.2.
+- Novo `0017`: reverte o upstream `a51bb292f1b` e a preparação `a788d2fe94e` (MR 45904). Essa é a causa da trava da
+  GPU no A740 com o Red Dead no Eden.
+- No Odin 2 Portal, o pacote de lab com o mesmo diff:
+  - abriu o Red Dead 5 de 5 vezes, sem trava;
+  - abriu 12 jogos do Eden sem trava;
+  - deu 57,86 FPS no BOTW, contra 55,96 da 5.9.19.2.
 
 ## Variantes e GPUs
 
