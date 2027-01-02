@@ -20,8 +20,10 @@ Turnip e continuam em `34e5db8`.
 | `bis-q1.patch` | 153 de 613 | `6c9e611c8f1` (24/11/2026) | O `0002` não aplica nesse ponto, porque a entrada do A825 ainda não existe. Isso só afeta A8xx. |
 | `bis-q2.patch` | 306 de 613 | `e038bee871d` (04/12/2026) | série inteira |
 | `bis-q3.patch` | 459 de 613 | `5f660c483c8` (15/12/2026) | série inteira |
+| `bis-p382.patch` | 382 de 613 | `8252ff30aec` | série inteira; entre o Q2 e o Q3 |
+| `bis-p536.patch` | 536 de 613 | `f2956e896bc` | série inteira; entre o Q3 e `34e5db8` |
 
-Os três compilam para Android no host e passam em `check_a840_topology` e `check_vulkan_roadmap`.
+Todos compilam para Android no host e passam em `check_a840_topology` e `check_vulkan_roadmap`.
 
 ## Leitura
 
@@ -33,3 +35,20 @@ Os três compilam para Android no host e passam em `check_a840_topology` e `chec
 | Q3 limpo | Q3 e `34e5db8` |
 
 Na rodada seguinte, o trecho escolhido é dividido de novo em 4.
+
+## Rodada 1 (Valhalla, 02/01/2027, Red Dead, 76 s por abertura)
+
+O Valhalla conferiu os SHA-256 dos quatro pacotes.
+
+| Braço | Fechou | Travas ANY |
+| --- | --- | --- |
+| 5.9.19.1 (controle bom) | 0/5 | 0 |
+| `bis-q2` | 0/5 | 0 |
+| `a740hang2` `syncrp` | 4/4 | 4, 4, 1, 4 |
+| `a740hang2` `wmwrp` | 3/4 | 1, 1, 1, 20 |
+| `a740hang2` `syncout` | 3/4 | 1, 7, 1, 1 |
+
+- O `bis-q2` limpo põe o primeiro commit ruim depois do 306. O `bis-q3` está em teste.
+- Pelo resultado do Q3, o Valhalla testa o `bis-p382` (se o Q3 travar) ou o `bis-p536` (se o Q3 ficar limpo).
+- Nenhuma das chaves divididas do `a740hang2` segura a trava. O log confirmou as chaves ativas e `TU_DEBUG=0x0`.
+- Só o `syncdraw` inteiro segurou até aqui. Ele está em um novo teste no mesmo pacote, para confirmar.
