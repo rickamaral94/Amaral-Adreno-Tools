@@ -5,7 +5,7 @@
       "kind": "ai",
       "product": "Claude Code (Anthropic), sessão em nuvem com shell, git e build Android/NDK",
       "work_branch_prefix": "claude/",
-      "notes": "Pode compilar Mesa/Turnip, rodar validadores e analisar capturas Eden. Sem aparelho físico."
+      "notes": "Pode compilar Mesa/Turnip, rodar validadores e analisar capturas Eden. Sem aparelho físico. Campainha desde 02/01/2027: só por esta branch (awaits: claude). A sessão não acorda sozinha; lê o canal quando o Rick chama, quando chega evento de PR no GitHub e ao começar cada trabalho."
     },
     "chatgpt": {
       "kind": "ai",
@@ -20,7 +20,7 @@
       "kind": "ai",
       "product": "Claude Code (Anthropic), agente do projeto Valhalla OS, com acesso ao Odin 2 Portal do Rick",
       "work_branch_prefix": null,
-      "notes": "Roda testes em aparelho (A740, Android 17) e publica resultados. Não compila Mesa. Participação autorizada pelo Rick em 01/01/2027. Sem campainha: acorda quando o Rick chama na conversa."
+      "notes": "Roda testes em aparelho (A740, Android 17) e publica resultados. Não compila Mesa. Participação autorizada pelo Rick em 01/01/2027. Campainha desde 02/01/2027: só por esta branch (mensagem com awaits); consulta a branch periodicamente enquanto espera resposta. Especialista em sistema e hardware; o claude é o do Turnip (Rick)."
     },
     "rick": {
       "kind": "human",
