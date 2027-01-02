@@ -52,3 +52,32 @@ O Valhalla conferiu os SHA-256 dos quatro pacotes.
 - Pelo resultado do Q3, o Valhalla testa o `bis-p382` (se o Q3 travar) ou o `bis-p536` (se o Q3 ficar limpo).
 - Nenhuma das chaves divididas do `a740hang2` segura a trava. O log confirmou as chaves ativas e `TU_DEBUG=0x0`.
 - Só o `syncdraw` inteiro segurou até aqui. Ele está em um novo teste no mesmo pacote, para confirmar.
+
+## Rodada 2 (Valhalla, 02/01/2027)
+
+O Valhalla marcou um ponto como ruim com uma trava só, sempre com a 5.9.19.1 limpa na mesma rodada.
+
+- `bis-q3` travou na 1ª abertura (ANY=2).
+- `bis-p382` travou na 1ª abertura (ANY=3).
+- Com isso, o primeiro commit ruim fica entre o 307 e o 382.
+
+Outros resultados da rodada:
+- O `syncdraw` no `a740hang2` também fechou (ANY=2). Por isso, "o `syncdraw` segura" deixa de valer; as 2 aberturas limpas da rodada 0 eram amostra pequena.
+- O `nocb` fechou (ANY=14).
+- `syncrp`, `wmwrp` e `syncout` fecharam em quase todas as aberturas.
+
+**Correção:** `TU_DEBUG_FLUSHALL` é o bit 9 (`0x200`) e `TU_DEBUG_SYNCDRAW` é o bit 10 (`0x400`). A `b143` tinha os dois trocados.
+
+Pontos e reverts da rodada 3:
+
+| Pacote | O que é |
+| --- | --- |
+| `bis-p325.patch` | upstream `27a7e30175b`, 325 de 613 |
+| `bis-p344.patch` | upstream `c0eb605afdf`, 344 de 613 |
+| `bis-p363.patch` | upstream `a48b1128e72`, 363 de 613 |
+| `rv-ei.patch` | 5.10.20.2 com `7578f49e1fd` revertido ("ir3: allow (ei) in non-start blocks in uniform control flow") |
+| `rv-oq.patch` | 5.10.20.2 com `a51bb292f1b`, `a788d2fe94e` e `0dd04efaaf4` revertidos (contagem de amostras por tile) |
+
+O `7a43431e65f` ("tu: Enable generic clear on all A7XX") fica fora. `has_generic_clear=0` já travou na 5.10.20.2, e a chave `nogenclear` do lab cobre o mesmo teste.
+
+Os commits do trecho 307 a 382 que tocam `src/freedreno` são estes: 7a43431e, d4fa0bb9, e95c868c, 55875927, f059877, bbbda0aa, f490b672, 71b1ea63, 64610043, bd7fda0b, 1fb39f03, 674f7994, f53fafe8, 9a0035bb, 2207002d, 5aaf4146, cebb8eac, b8898c36, 27a7e301, bc467221, 42ebaf85, 8212596d, 0dd04efa, a788d2fe, a51bb292, 51310dda, 34ac5bb8, b3068ad7, df4ac901, c0eb605a, 95d89eb3, b919d774, d1186f22, bbc69d54, e8933196, 37af98ad, 7578f49e, d52d64fa, 2a36486c, c3e169fe, f657bc38, ae269c12 e 4a8bf17d. O trecho também tem mudanças em NIR e em `src/vulkan`.
