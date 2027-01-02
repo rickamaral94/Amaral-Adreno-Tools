@@ -1,0 +1,201 @@
+name: Publish lab pre-release
+
+# Compila uma build de laboratório e a publica como pré-release marcada LAB,
+# sem tocar na Latest.
+#
+# A build é a série de patches do commit `source_sha` mais um patch de
+# tools/research/lab-tests/, com dois builds independentes que precisam sair
+# idênticos, como nas candidatas. tools/lab_package.py põe o patch no fim da
+# série só na cópia do runner e remarca o ZIP como
+# turnip_amaral_<mesa>_v<revisão>[_oneUI]_lab-<nome>.zip, com o packageVersion
+# terminado em -lab-<nome>. Nenhum arquivo do caminho de release muda.
+#
+# Nunca vira candidata nem Latest: o nome do ZIP e o manifesto não batem com
+# verify_release_bundle.py, e este workflow confere que a Latest não mudou.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Commit (SHA completo) com a série e o patch de lab'
+        required: true
+      lab_patch:
+        description: 'Patch de lab, sob tools/research/lab-tests/ (ex.: tools/research/lab-tests/a740-eden-hang/lab-tu-a740-toggles.patch)'
+        required: true
+      lab_name:
+        description: 'Nome curto do lab, [a-z0-9-] (vira a tag lab-<nome>)'
+        required: true
+      variants:
+        description: 'Variantes'
+        type: choice
+        options: [standard, both]
+        default: standard
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amaral-lab-${{ inputs.lab_name }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          LAB_PATCH: ${{ inputs.lab_patch }}
+          LAB_NAME: ${{ inputs.lab_name }}
+          VARIANTS: ${{ inputs.variants }}
+        run: |
+          set -euo pipefail
+          [[ "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "source_sha precisa ser um SHA completo" >&2; exit 1; }
+          [[ "${LAB_NAME}" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { echo "lab_name inválido" >&2; exit 1; }
+          [[ "${LAB_PATCH}" =~ ^tools/research/lab-tests/[A-Za-z0-9._/-]+\.patch$ && "${LAB_PATCH}" != *..* ]] \
+            || { echo "lab_patch precisa estar sob tools/research/lab-tests/" >&2; exit 1; }
+          if [[ "${VARIANTS}" == both ]]; then m='["standard","oneui"]'; else m='["standard"]'; fi
+          echo "matrix=${m}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: true
+      matrix:
+        variant: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      DRIVER_VARIANT: ${{ matrix.variant }}
+      LAB_NAME: ${{ inputs.lab_name }}
+      LAB_PATCH: ${{ inputs.lab_patch }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source_sha }}
+      - name: Project gates at the lab source
+        run: |
+          test "$(git rev-parse HEAD)" = "${SOURCE_SHA}"
+          test -f tools/lab_package.py || { echo "source_sha precisa conter tools/lab_package.py (mescle a main)" >&2; exit 1; }
+          test -f "${LAB_PATCH}"
+          python3 tools/validate_project.py
+          python3 -m unittest discover -s tests -v
+          for script in scripts/*.sh; do bash -n "$script"; done
+          # Only after the gates: the runner's copy of the series gets the lab patch.
+          python3 tools/lab_package.py inject --variant "${DRIVER_VARIANT}" --patch "${LAB_PATCH}"
+      - name: Cache verified NDK archive only
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: work/downloads/android-ndk-r29-linux.zip
+          key: ndk-r29-linux-87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b
+      - name: Install and record build environment
+        run: bash scripts/setup_build.sh
+      - name: Build twice from independent source and output directories
+        env:
+          NDK_ROOT: ${{ github.workspace }}/work/toolchains/android-ndk-r29
+        run: bash scripts/check_reproducibility.sh
+      - name: Mark the ZIP as lab
+        run: |
+          python3 tools/lab_package.py relabel --variant "${DRIVER_VARIANT}" --patch "${LAB_PATCH}" \
+            --name "${LAB_NAME}" --source "${SOURCE_SHA}" --dist dist
+          bash scripts/validate_artifact.sh dist/turnip_amaral_*_lab-"${LAB_NAME}".zip
+      - name: Upload lab variant
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lab-${{ matrix.variant }}
+          path: |
+            dist/turnip_amaral_*_lab-*.zip
+            dist/LAB_MANIFEST_*.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve build diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lab-logs-${{ matrix.variant }}
+          path: work/reproducibility/${{ matrix.variant }}/*/build.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      LAB_PATCH: ${{ inputs.lab_patch }}
+      LAB_NAME: ${{ inputs.lab_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source_sha }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: lab-[so]*
+          merge-multiple: true
+          path: dist
+      - name: Verify lab bundle and write notes
+        run: |
+          set -euo pipefail
+          tag="lab-${LAB_NAME}"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/${tag}" >/dev/null 2>&1; then
+            echo "A release ${tag} já existe; use outro lab_name" >&2; exit 1
+          fi
+          python3 - "$RUNNER_TEMP/notes.md" <<'PY'
+          import hashlib, json, os, pathlib, sys, zipfile
+          dist = pathlib.Path('dist')
+          name, patch, source = os.environ['LAB_NAME'], os.environ['LAB_PATCH'], os.environ['SOURCE_SHA']
+          patch_sha = hashlib.sha256(pathlib.Path(patch).read_bytes()).hexdigest()
+          rows = []
+          for manifest_path in sorted(dist.glob('LAB_MANIFEST_*.json')):
+              m = json.loads(manifest_path.read_text())
+              archive = dist / m['artifact']
+              assert m['source_commit'] == source and m['lab_name'] == name, 'source or name mismatch'
+              assert m['lab_patch'] == patch and m['lab_patch_sha256'] == patch_sha, 'lab patch mismatch'
+              assert archive.name.endswith(f'_lab-{name}.zip') and m['reproducible'] is True
+              zsha = hashlib.sha256(archive.read_bytes()).hexdigest()
+              with zipfile.ZipFile(archive) as z:
+                  esha = hashlib.sha256(z.read('libvulkan_freedreno.so')).hexdigest()
+                  meta = json.loads(z.read('meta.json'))
+              assert zsha == m['artifact_sha256'] and esha == m['elf_sha256']
+              assert meta['packageVersion'] == m['package_version'] and meta['packageVersion'].endswith(f'-lab-{name}')
+              rows.append(f"| {m['variant']} | `{archive.name}` | `{zsha}` | `{esha}` | `{meta['packageVersion']}` |")
+          assert rows, 'no lab artifacts'
+          readme = pathlib.Path(patch).parent / 'README.md'
+          repo = os.environ['GITHUB_REPOSITORY']
+          lines = [
+              f'# Lab {name} (NÃO é release de uso geral)',
+              '',
+              '**Pré-release de laboratório.** Não use como driver do dia a dia: use a Latest. '
+              'Serve só para o teste descrito no README do lab.',
+              '',
+              f'- Fonte: `{source}`, a série de patches desse commit mais `{patch}` (SHA-256 `{patch_sha}`).',
+              '- Dois builds independentes idênticos, no CI. O ZIP só muda o `meta.json` para marcar o lab.',
+              '- Hardware, CTS e VVL: not-run.',
+              f'- Roteiro: [{readme}](https://github.com/{repo}/blob/{source}/{readme})',
+              '',
+              '| Variante | Arquivo | ZIP SHA-256 | ELF SHA-256 | packageVersion |',
+              '| --- | --- | --- | --- | --- |',
+              *rows,
+          ]
+          pathlib.Path(sys.argv[1]).write_text('\n'.join(lines) + '\n')
+          PY
+          (cd dist && sha256sum turnip_amaral_*_lab-*.zip > SHA256SUMS.txt)
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Publish lab pre-release; preserve Latest
+        run: |
+          set -euo pipefail
+          tag="lab-${LAB_NAME}"
+          previous_latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          gh release create "${tag}" --repo "$GITHUB_REPOSITORY" --target "${SOURCE_SHA}" \
+            --title "Lab ${LAB_NAME} (pré-release de laboratório)" \
+            --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false \
+            dist/turnip_amaral_*_lab-*.zip dist/SHA256SUMS.txt dist/LAB_MANIFEST_*.json
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "${previous_latest}"
+          gh release view "${tag}" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,assets \
+            --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[].name]}'
