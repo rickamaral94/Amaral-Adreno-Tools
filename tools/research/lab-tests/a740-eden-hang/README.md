@@ -143,3 +143,45 @@ O mesmo fluxo, rodado no host antes do CI, deu o mesmo ZIP, byte a byte.
 
 O pacote local anterior, de ZIP `324f97c7…` e ELF `0f29efb6…`, foi compilado fora do fluxo reprodutível. Ele fica
 substituído por este. O código é o mesmo, e só muda o toolchain local.
+
+## Rodada 2 (02/01/2027): resultado do lab-a740hang1 e preparo do a740hang2
+
+Resultado do Valhalla (`7bcc`): com o `lab-a740hang1`, o Red Dead fechou nas 25 aberturas, em todos os braços. Com a
+5.9.19.1 e a 5.9.19.2, fechou em 0 de 5. `spill_transitions` deu 0, então a hipótese do spill cai. Também não
+resolvem `oqold`, `wfm` e `wfi` sozinhos. Com `TU_DEBUG=syncdraw` e `flushall`, ligados por `debug.mesa.tu.debug`,
+houve 0 travas em 2 a 3 aberturas cada.
+
+**Leitura do código:** o `tu6_emit_flushes` recebe os flags de debug em todo ponto de flush.
+- Dentro do render pass, esse ponto é cada desenho. O `tu_emit_cache_flush_renderpass` não retorna cedo quando há
+  debug.
+- Fora do render pass, são dispatch, blit, cópia e barreira.
+- O `syncdraw` soma `WAIT_MEM_WRITES`, `WFI` e `WFM`.
+- O `flushall` soma `ALL_CLEAN` e `ALL_INVALIDATE`. No host, isso também emite `WFM` e `CP_WAIT_MEM_WRITES` em cada
+  desenho.
+- Como `wfi` e `wfm` sozinhos não resolvem, o ponto comum candidato é `CP_WAIT_MEM_WRITES` por desenho, ou a
+  sincronização fora do render pass.
+
+`lab-tu-a740-toggles-v2.patch` traz as chaves do v1 e mais estas:
+
+| Chave | O que faz |
+| --- | --- |
+| `syncrp` | os flushes do `syncdraw`, só dentro do render pass (cada desenho) |
+| `syncout` | os flushes do `syncdraw`, só fora do render pass |
+| `flushrp` | os flushes do `flushall`, só dentro do render pass |
+| `flushout` | os flushes do `flushall`, só fora do render pass |
+| `wmwrp` | só `CP_WAIT_MEM_WRITES` em cada desenho |
+
+A build v2 também registra no log `TU_LAB: TU_DEBUG=0x…`.
+
+Host, drm-shim FD740, 300 desenhos:
+
+| Braço | WFI | WFM | WAIT_MEM_WRITES |
+| --- | --- | --- | --- |
+| controle | 12 | 1 | 2 |
+| `syncrp` | 312 | 301 | 302 |
+| `syncout` | 15 | 3 | 3 |
+| `flushrp` | 12 | 301 | 302 (e 606 limpezas de CCU) |
+| `flushout` | 12 | 3 | 3 |
+| `wmwrp` | 12 | 1 | 302 |
+
+Em paralelo, o bisect da base está em `tools/research/lab-tests/a740-bisect/`.

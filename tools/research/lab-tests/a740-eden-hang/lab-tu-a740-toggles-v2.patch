@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amaral Adreno Tools <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 02:30:00 +0000
+Subject: [PATCH] lab: TU_LAB_A740 switches for the A740 hang of the 5.10 series (v2)
+
+Lab only, never in a release series. Applies on top of the 5.10.20.2
+Standard series. TU_LAB_A740 (Android: debug.mesa.tu.lab.a740) is a
+comma list; empty or unset keeps the 5.10.20.2 behaviour:
+
+  nogenclear, noldcksync, oldprefetch: A740 device-table changes of
+    Mesa 34e5db8 turned off one at a time;
+  spillwait: WFI when the VS private-memory use changes between draws.
+    Idea and logic from "tu/a740: wait between a draw whose vertex shader
+    spills and one whose does not" by steinpdh (ocarina-native, MIT), as
+    carried in davdxpx/peanuts-turnip af28673 20/0005; rewritten here
+    behind the lab switch;
+  wfi, wfm: CP_WAIT_FOR_IDLE / CP_WAIT_FOR_ME before every draw;
+  oqold: occlusion query writes as before 98d1136247d, 62c89fff00a and
+    a21787b3a3d;
+  stats: log draws, draws with a spilling VS and spill transitions;
+  syncrp, syncout: TU_DEBUG=syncdraw flushes only inside render passes
+    (every draw) or only outside them;
+  flushrp, flushout: TU_DEBUG=flushall flushes, split the same way;
+  wmwrp: only CP_WAIT_MEM_WRITES at every draw.
+Also logs the TU_DEBUG flags that reached the process.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index bcb24233366..5197b9fbdbe 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -415,6 +415,51 @@ tu_emit_rt_workaround(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    tu_cs_emit(cs, A6XX_CP_SET_MARKER_0_RT_WA_END);
+ }
+ 
++/* Amaral lab (not for release): see TU_LAB_A740 in tu_device.cc. */
++static void
++tu_lab_draw_hook(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
++{
++   static uint64_t lab_draws, lab_spill_draws, lab_transitions;
++   static int64_t lab_last_log;
++   const uint32_t flags = cmd->device->physical_device->lab_flags;
++
++   const struct tu_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++   const struct ir3_shader_variant *v = vs ? vs->variant : NULL;
++   uint8_t spills = (v && v->pvtmem_size > 0 ? 1 : 0) |
++                    (v && v->binning && v->binning->pvtmem_size > 0 ? 2 : 0);
++   /* Starts at 0 (state is zeroed at begin), as in the original patch: the
++    * first spilling draw of a cmdbuf also waits.
++    */
++   bool transition = spills != cmd->state.lab_last_draw_spilled;
++   cmd->state.lab_last_draw_spilled = spills;
++
++   if ((flags & TU_LAB_SPILLWAIT) && transition)
++      tu_cs_emit_wfi(cs);
++   if (flags & TU_LAB_WFI)
++      tu_cs_emit_wfi(cs);
++   if (flags & TU_LAB_WFM)
++      tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
++
++   if (flags & TU_LAB_STATS) {
++      uint64_t draws = p_atomic_inc_return(&lab_draws);
++      if (spills)
++         p_atomic_inc(&lab_spill_draws);
++      if (transition)
++         p_atomic_inc(&lab_transitions);
++      if ((draws & 1023) == 0) {
++         int64_t now = os_time_get_nano();
++         int64_t last = p_atomic_read(&lab_last_log);
++         if (now - last > 5000000000ll &&
++             p_atomic_cmpxchg(&lab_last_log, last, now) == last) {
++            mesa_logw("TU_LAB stats: draws=%" PRIu64 " spill_vs_draws=%" PRIu64
++                      " spill_transitions=%" PRIu64,
++                      draws, p_atomic_read(&lab_spill_draws),
++                      p_atomic_read(&lab_transitions));
++         }
++      }
++   }
++}
++
+ template <chip CHIP>
+ static void
+ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+@@ -432,6 +477,20 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+                  TU_CMD_FLAG_WAIT_FOR_IDLE |
+                  TU_CMD_FLAG_WAIT_FOR_ME;
+ 
++   /* Amaral lab: TU_DEBUG=syncdraw/flushall split by where they are emitted. */
++   const uint32_t lab = cmd_buffer->device->physical_device->lab_flags;
++   if (unlikely(lab)) {
++      const bool rp = cs == &cmd_buffer->draw_cs;
++      if (lab & (rp ? TU_LAB_SYNCRP : TU_LAB_SYNCOUT))
++         flushes |= TU_CMD_FLAG_WAIT_MEM_WRITES |
++                    TU_CMD_FLAG_WAIT_FOR_IDLE |
++                    TU_CMD_FLAG_WAIT_FOR_ME;
++      if (lab & (rp ? TU_LAB_FLUSHRP : TU_LAB_FLUSHOUT))
++         flushes |= TU_CMD_FLAG_ALL_CLEAN | TU_CMD_FLAG_ALL_INVALIDATE;
++      if (rp && (lab & TU_LAB_WMWRP))
++         flushes |= TU_CMD_FLAG_WAIT_MEM_WRITES;
++   }
++
+    /* Experiments show that invalidating CCU while it still has data in it
+     * doesn't work, so make sure to always flush before invalidating in case
+     * any data remains that hasn't yet been made available through a barrier.
+@@ -690,7 +749,9 @@ void
+ tu_emit_cache_flush_renderpass(struct tu_cmd_buffer *cmd_buffer)
+ {
+    if (!cmd_buffer->state.renderpass_cache.flush_bits &&
+-       likely(!tu_env.debug))
++       likely(!tu_env.debug) &&
++       likely(!(cmd_buffer->device->physical_device->lab_flags &
++                (TU_LAB_SYNCRP | TU_LAB_FLUSHRP | TU_LAB_WMWRP))))
+       return;
+ 
+    struct tu_cs *cs = &cmd_buffer->draw_cs;
+@@ -8915,6 +8976,9 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    const struct tu_program_state *program = cmd->state.program;
+    struct tu_render_pass_state *rp = &cmd->state.rp;
+ 
++   if (unlikely(cmd->device->physical_device->lab_flags))
++      tu_lab_draw_hook(cmd, cs);
++
+    trace_start_draw(
+       &cmd->rp_trace, &cmd->draw_cs, cmd, draw_count,
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_VERTEX]),
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 521ef52cbee..cdf7b252924 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -671,6 +671,10 @@ struct tu_cmd_state
+ 
+    struct tu_vs_params last_vs_params;
+    bool last_draw_indexed;
++   /* Amaral lab: VS private-memory use of the previous draw (bit 0: VS,
++    * bit 1: binning VS). Zeroed at begin.
++    */
++   uint8_t lab_last_draw_spilled;
+ 
+    /* Set by tu_sw_multiview_draw() while it replays a draw for a single view
+     * on devices without HW multiview. Outside of it SW multiview is never
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index e0d64e874e6..01c05def587 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1766,6 +1766,67 @@ tu_physical_device_init(struct tu_physical_device *device,
+       if (!is_kgsl(instance))
+          device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;
+ 
++      /* Amaral lab (not for release): TU_LAB_A740, or the Android property
++       * debug.mesa.tu.lab.a740, is a comma list that turns off, one at a
++       * time, the A740 behaviours that Mesa 34e5db8 added over 8e0f6be:
++       *  - nogenclear:  no generic clear (BLIT_EVENT_CLEAR), as before
++       *                 7a43431e65f;
++       *  - noldcksync:  no QCTDD11168486 ep_ldc_k_sync quirk (c6032750c90);
++       *  - oldprefetch: 32 descriptor prefetches per kind in every stage,
++       *                 as before 8d91b02391e;
++       *  - spillwait:   WFI when the VS private-memory use changes between
++       *                 draws (steinpdh/ocarina-native, MIT, via
++       *                 peanuts-turnip 20/0005);
++       *  - wfi / wfm:   WFI / CP_WAIT_FOR_ME before every draw;
++       *  - oqold:       occlusion query writes as before 98d1136247d,
++       *                 62c89fff00a and a21787b3a3d;
++       *  - stats:       log draws, draws with a spilling VS and spill
++       *                 transitions every few seconds;
++       *  - syncrp / syncout: TU_DEBUG=syncdraw flushes (WAIT_MEM_WRITES,
++       *                 WFI, WFM) only inside render passes (every draw) /
++       *                 only outside them (dispatch, blit, barrier, ...);
++       *  - flushrp / flushout: TU_DEBUG=flushall flushes, split the same
++       *                 way;
++       *  - wmwrp:       only CP_WAIT_MEM_WRITES at every draw.
++       */
++      const char *lab = os_get_option("TU_LAB_A740");
++      if (lab && *lab) {
++         if (strstr(lab, "nogenclear"))
++            device->dev_info.props.has_generic_clear = false;
++         if (strstr(lab, "noldcksync"))
++            device->dev_info.quirks.QCTDD11168486_ep_ldc_k_sync = false;
++         if (strstr(lab, "oldprefetch")) {
++            device->dev_info.props.max_desc_prefetches_fs = 32;
++            device->dev_info.props.max_desc_prefetches_non_fs = 32;
++            device->dev_info.props.max_desc_prefetches_binning_vs = 32;
++         }
++         if (strstr(lab, "spillwait"))
++            device->lab_flags |= TU_LAB_SPILLWAIT;
++         if (strstr(lab, "wfi"))
++            device->lab_flags |= TU_LAB_WFI;
++         if (strstr(lab, "wfm"))
++            device->lab_flags |= TU_LAB_WFM;
++         if (strstr(lab, "oqold"))
++            device->lab_flags |= TU_LAB_OQOLD;
++         if (strstr(lab, "stats"))
++            device->lab_flags |= TU_LAB_STATS;
++         if (strstr(lab, "syncrp"))
++            device->lab_flags |= TU_LAB_SYNCRP;
++         if (strstr(lab, "syncout"))
++            device->lab_flags |= TU_LAB_SYNCOUT;
++         if (strstr(lab, "flushrp"))
++            device->lab_flags |= TU_LAB_FLUSHRP;
++         if (strstr(lab, "flushout"))
++            device->lab_flags |= TU_LAB_FLUSHOUT;
++         if (strstr(lab, "wmwrp"))
++            device->lab_flags |= TU_LAB_WMWRP;
++         mesa_logw("TU_LAB_A740=%s flags=0x%x (lab build, not for release)",
++                   lab, device->lab_flags);
++      }
++      /* Lab: confirm which TU_DEBUG flags reached the process. */
++      mesa_logw("TU_LAB: TU_DEBUG=0x%" PRIx64 " (lab build)",
++                (uint64_t) tu_env.debug.load());
++
+       device->usable_gmem_size_gmem =
+          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,
+                                      &device->config_gmem,
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 40ce8c66173..a937045d7e6 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -82,10 +82,26 @@ struct tu_queue_family {
+ 
+ extern uint64_t os_page_size;
+ 
++/* Amaral lab (not for release), see TU_LAB_A740 in tu_device.cc. */
++enum tu_lab_flags {
++   TU_LAB_SPILLWAIT = 1u << 0,
++   TU_LAB_WFI       = 1u << 1,
++   TU_LAB_WFM       = 1u << 2,
++   TU_LAB_OQOLD     = 1u << 3,
++   TU_LAB_STATS     = 1u << 4,
++   TU_LAB_SYNCRP    = 1u << 5,
++   TU_LAB_SYNCOUT   = 1u << 6,
++   TU_LAB_FLUSHRP   = 1u << 7,
++   TU_LAB_FLUSHOUT  = 1u << 8,
++   TU_LAB_WMWRP     = 1u << 9,
++};
++
+ struct tu_physical_device
+ {
+    struct vk_physical_device vk;
+ 
++   uint32_t lab_flags;
++
+    struct tu_instance *instance;
+ 
+    const char *name;
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index e80b8935be9..aad6d815e8c 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -867,12 +867,18 @@ emit_copy_query_pool_results(struct tu_cmd_buffer *cmdbuf,
+     * To ensure that previous writes to the available bit are coherent, first
+     * wait for all writes to complete.
+     */
++   if (unlikely(cmdbuf->device->physical_device->lab_flags & TU_LAB_OQOLD)) {
++      /* Amaral lab: as before a21787b3a3d. */
++      tu_emit_cache_flush<CHIP>(cmdbuf);
++      tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
++   } else {
+    cmdbuf->state.cache.flush_bits |= TU_CMD_FLAG_WAIT_MEM_WRITES |
+                                      /* For CP_COND_EXEC */
+                                      TU_CMD_FLAG_WAIT_FOR_ME;
+ 
+    /* Flush cache for the buffer to copy to. */
+    tu_emit_cache_flush<CHIP>(cmdbuf);
++   }
+ 
+    for (uint32_t i = 0; i < queryCount; i++) {
+       uint32_t query = firstQuery + i;
+@@ -1040,7 +1046,9 @@ emit_reset_query_pool(struct tu_cmd_buffer *cmdbuf, struct tu_query_pool *pool,
+     * asynchronously by ZPASS_DONE and RB_DONE_TS, make sure they have landed.
+     */
+    if (pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION &&
+-       cmdbuf->device->physical_device->info->props.has_event_write_sample_count) {
++       cmdbuf->device->physical_device->info->props.has_event_write_sample_count &&
++       /* Amaral lab: no wait, as before 98d1136247d. */
++       !(cmdbuf->device->physical_device->lab_flags & TU_LAB_OQOLD)) {
+       tu7_wait_for_rb_done(cs, CP_SET_THREAD_BR, true);
+    }
+ 
+@@ -1608,7 +1616,9 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+       cmdbuf->state.outside_occlusion_query_pool = NULL;
+    }
+ 
+-   if (cmdbuf->device->physical_device->info->props.has_event_write_sample_count) {
++   if (cmdbuf->device->physical_device->info->props.has_event_write_sample_count &&
++       /* Amaral lab: CP_MEM_WRITE availability, as before 62c89fff00a. */
++       !(cmdbuf->device->physical_device->lab_flags & TU_LAB_OQOLD)) {
+       /* ZPASS_DONE with write_accum_sample_count_diff accumulates the result asynchronously,
+        * and WFI/WFM/WAIT_FOR_MEM_WRITES don't waits for that write to land.
+        * Thus write availability through RB_DONE_TS which is guaranteed to be correctly ordered.
