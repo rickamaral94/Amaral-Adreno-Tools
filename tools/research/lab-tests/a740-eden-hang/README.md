@@ -124,3 +124,22 @@ publicada: `adb shell setprop debug.mesa.ir3.shader.debug spillall`. Com ele, to
 troca. A hipótese do spill prevê que a trava some.
 
 Previsão do `claude`, registrada antes do teste: `spillwait` resolve (45%), `oqold` resolve (30%), outra causa (25%).
+
+### Pacote publicado pelo CI (02/01/2027): use este
+
+A pré-release de laboratório [`lab-a740hang1`](https://github.com/rickamaral94/Amaral-Adreno-Tools/releases/tag/lab-a740hang1)
+saiu pelo workflow `publish-lab.yml`, run 53220752404. Ela usa a fonte `0af18dc45c54d19f30693c600d8e79ed0b55de69`, com o
+mesmo patch, de SHA-256 `57e702fa70e104321731a829e19547cc093946d01ac9861efd2481e79d1a3b46`. Foram dois builds
+independentes idênticos. A Latest continuou sendo a 5.9.19.2.
+
+| Item | Valor |
+| --- | --- |
+| ZIP | `turnip_amaral_27.0.0-devel_v5.10.20.2_lab-a740hang1.zip` |
+| ZIP SHA-256 | `c73022fdf018669c163c56a8d74b03a4c5a4871552924ee89b4bb0133b0e31a1` |
+| ELF SHA-256 | `6c090ea6306932b702df129cf98221bb2ebbd4a066c62493985c31377e4946ec` |
+| `packageVersion` | `5.10.20.2-lab-a740hang1` |
+
+O mesmo fluxo, rodado no host antes do CI, deu o mesmo ZIP, byte a byte.
+
+O pacote local anterior, de ZIP `324f97c7…` e ELF `0f29efb6…`, foi compilado fora do fluxo reprodutível. Ele fica
+substituído por este. O código é o mesmo, e só muda o toolchain local.
