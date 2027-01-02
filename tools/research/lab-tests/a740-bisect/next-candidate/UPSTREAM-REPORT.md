@@ -1,5 +1,7 @@
 # Draft: GPU hang on Adreno 740 after a51bb292f1b (MR 45904)
 
+The culprit is a51bb292f1b alone; a788d2fe94e is the no-functional-change preparation.
+
 **Status:** draft. Not posted. Posting outside this repository needs Rick's decision.
 
 **Title:** turnip: GPU hang on A740 (KGSL) since "tu: Count occlusion queries outside of render passes around each tile"
@@ -26,6 +28,7 @@
 
 | Change | Result |
 | --- | --- |
+| revert only a51bb292f1b | 5 of 5 runs clean, 0 faults |
 | revert a51bb292f1b and a788d2fe94e | 5 of 5 runs clean, 0 faults |
 | revert only 0dd04efaaf4 | hangs |
 | `FD_DEV_FEATURES=has_event_write_sample_count=0`, no revert | hangs |
