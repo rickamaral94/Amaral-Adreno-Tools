@@ -108,3 +108,30 @@ Para separar o culpado:
 | --- | --- |
 | `rv-at.patch` | só `0dd04efaaf4` (autotune) |
 | `rv-oqq.patch` | só `a51bb292f1b` e `a788d2fe94e` (consultas de oclusão) |
+
+## Rodada 4 (Valhalla, 02/01/2027): culpado isolado
+
+Red Dead, 76 s, digests conferidos.
+
+| Pacote | Aberturas | Fechamentos | Travas ANY |
+| --- | --- | --- | --- |
+| `rv-oq` | 5 | 0 | 0 |
+| `bis-p325` | 5 | 0 | 0 |
+| `rv-oqq` (só `a51bb292f1b` e `a788d2fe94e` revertidos) | 1 | 0 | 0 |
+| `rv-at` (só `0dd04efaaf4` revertido) | 1 | 1 | 15 |
+| 5.10.20.2 com `has_event_write_sample_count=0` | 1 | 1 | 5 |
+
+O `rv-oqq` ainda recebe mais 4 aberturas.
+
+**Culpado:** `a51bb292f1b` ("tu: Count occlusion queries outside of render passes around each tile").
+- O `a788d2fe94e` só reorganiza o código, sem mudar comportamento.
+- O `0dd04efaaf4` (autotune) pode ficar.
+- Desligar o evento acumulador não resolve. Então a causa não é o acúmulo, e sim onde o commit emite os pares `ZPASS_DONE` de uma consulta começada fora do render pass:
+  - em cada tile, aninhados dentro do par do autotune;
+  - no SYSMEM, em volta do `draw_cs`;
+  - nos secundários, com zeramento e soma em `CP_MEM_TO_MEM`.
+- Ainda não sei qual desses caminhos trava.
+
+**Ressalva do Valhalla:** durante parte da noite, um leitor antigo de dmesg duplicou linhas. Contagens de ANY acima de zero podem estar infladas; zero continua zero.
+
+`rv-a51.patch` é a 5.10.20.2 com só o `a51bb292f1b` revertido. É o revert mínimo, para confirmar e para o relato ao upstream.
